@@ -1,6 +1,6 @@
 # StageCAD
 
-舞台業務向け2D CADの試作版です。開発順序は `docs/specs/roadmap.csv`、機能仕様は `docs/specs/feature.csv`、開発ルールは `AGENTS.md` を参照してください。
+舞台業務向け2D CADの試作版です。開発順序は `docs/planning/roadmap.csv`、機能仕様は `docs/features/feature.csv`、機能ごとの詳細仕様書は `docs/specs/`（[寸法線機能](docs/specs/dimension.md)）、開発ルールは `AGENTS.md` を参照してください。
 
 ## STEP 1：mm単位の座標管理と縮尺設定
 
