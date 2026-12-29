@@ -11,6 +11,7 @@
 #include <QPolygonF>
 #include <QUuid>
 #include <QTransform>
+#include <memory>
 #include <variant>
 #include <QString>
 
@@ -53,7 +54,7 @@ struct TextGeometry {
 using ShapeGeometry = std::variant<QLineF, QRectF, CircleGeometry, QPolygonF, TextGeometry>;
 
 // 形状と配置は実寸mm。縮尺・表示倍率を含めず、頂点順と明示的な開閉状態を保持する。
-/// @brief 図形インスタンスの値データ。形状と配置移動量を実寸mmで保持する。
+/// @brief 既存UI・編集候補・履歴用の暫定値。確定図形は文書内のCadObjectが保持する。
 struct ShapeData {
     // id: 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
     QUuid id;
@@ -95,5 +96,11 @@ struct ShapeData {
     // CoordinateLimitMm: 図形の実寸座標の絶対値上限（mm）。
     static constexpr double CoordinateLimitMm = 10000000;
 };
+
+class CadObject;
+
+/// @brief 互換用の値から型に応じた所有可能な図形を生成する。
+/// @param data 文書または履歴から受け取る図形の値。
+std::unique_ptr<CadObject> makeCadObject(const ShapeData &data);
 
 #endif

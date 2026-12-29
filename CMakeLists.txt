@@ -10,6 +10,24 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS
 
 qt_standard_project_setup()
 
+# 文書・選択モデルのテストでも共用する図形モデル。
+set(STAGECAD_GEOMETRY_SOURCES
+    cadobject.h
+    cadobject.cpp
+    lineobject.h
+    lineobject.cpp
+    rectangleobject.h
+    rectangleobject.cpp
+    circleobject.h
+    circleobject.cpp
+    polygonobject.h
+    polygonobject.cpp
+    textobject.h
+    textobject.cpp
+    shapedata.h
+    shapedata.cpp
+)
+
 # アプリ本体とGUI回帰テストで共用する、手書きの実装・宣言ファイル。
 set(STAGECAD_SOURCES
     textalignmenteditor.h
@@ -27,8 +45,7 @@ set(STAGECAD_SOURCES
     objectinfopanel.cpp
     shapeselectionmodel.h
     shapeselectionmodel.cpp
-    shapedata.h
-    shapedata.cpp
+    ${STAGECAD_GEOMETRY_SOURCES}
     drawingdocument.h
     drawingdocument.cpp
     mainwindow.cpp
@@ -126,7 +143,7 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 
     qt_add_executable(stagecad_document_tests tests/test_document.cpp
-        shapedata.cpp shapedata.h drawingdocument.cpp drawingdocument.h)
+        ${STAGECAD_GEOMETRY_SOURCES} drawingdocument.cpp drawingdocument.h)
     target_include_directories(stagecad_document_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(stagecad_document_tests PRIVATE Qt::Core Qt::Gui Qt::Test)
     add_test(NAME stagecad_document_tests COMMAND stagecad_document_tests)
@@ -135,7 +152,7 @@ if(BUILD_TESTING)
     # 選択状態の検証はQCoreApplicationのみで実行し、表示アイテムへ依存しないことも確認する。
     qt_add_executable(stagecad_selection_tests tests/test_selection.cpp
         shapeselectionmodel.cpp shapeselectionmodel.h
-        shapedata.cpp shapedata.h drawingdocument.cpp drawingdocument.h)
+        ${STAGECAD_GEOMETRY_SOURCES} drawingdocument.cpp drawingdocument.h)
     target_include_directories(stagecad_selection_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(stagecad_selection_tests PRIVATE Qt::Core Qt::Gui Qt::Test)
     add_test(NAME stagecad_selection_tests COMMAND stagecad_selection_tests)
@@ -145,7 +162,7 @@ if(BUILD_TESTING)
     qt_add_executable(stagecad_objectinfo_tests tests/test_objectinfo.cpp textalignmenteditor.cpp textalignmenteditor.h texteditdialog.cpp texteditdialog.h textlayout.cpp textlayout.h
         objectinfopanel.cpp objectinfopanel.h rectangleanchorselector.cpp rectangleanchorselector.h
         shapeselectionmodel.cpp shapeselectionmodel.h
-        shapedata.cpp shapedata.h drawingdocument.cpp drawingdocument.h)
+        ${STAGECAD_GEOMETRY_SOURCES} drawingdocument.cpp drawingdocument.h)
     target_include_directories(stagecad_objectinfo_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(stagecad_objectinfo_tests PRIVATE Qt::Core Qt::Widgets Qt::Test)
     add_test(NAME stagecad_objectinfo_tests COMMAND stagecad_objectinfo_tests)

@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QHash>
 #include <QList>
+#include <vector>
 #include <optional>
 class QUndoStack;
 class DocumentEditCommand;
@@ -27,8 +28,8 @@ public:
     explicit DrawingDocument(QObject *parent = nullptr);
     /// @brief 保持する履歴コマンドを文書の図形より先に解放する。
     ~DrawingDocument() override;
-    /// @brief 描画順に並んだ確定済み図形を読み取り専用で参照する。
-    const QList<ShapeData> &shapes() const { return m_shapes; }
+    /// @brief 描画順に並ぶ確定図形の独立した値を取得する。
+    QList<ShapeData> shapes() const;
     /// @brief IDに対応する図形のコピーを返す。存在しない場合は空のoptionalを返す。
     /// @param id 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
     std::optional<ShapeData> shape(const QUuid &id) const;
@@ -154,10 +155,10 @@ private:
     // m_history: 文書が所有する差分コマンドの履歴。外部には直接公開しない。
     QUndoStack *m_history;
 
-    // m_shapes: モデルが値として所有する確定図形。描画・重なり順を保持する。
     // m_textScaleFactors: 履歴外の縮尺操作で変えた設定ptの累積倍率。描画は実際のpt値だけを使う。
     QHash<QUuid,double> m_textScaleFactors;
-    QList<ShapeData> m_shapes; // In drawing/stacking order.
+    // m_objects: 確定図形の唯一の所有コンテナ。RF-04まで描画順に保持する。
+    std::vector<std::unique_ptr<CadObject>> m_objects;
     // m_mutating: モデルの変更通知中に入れ子の変更を受け付けないための再入防止フラグ。
     bool m_mutating = false;
 };

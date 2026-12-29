@@ -3,6 +3,7 @@
  * @brief UIに依存しない図形モデルのID・形状・一括操作・通知の整合性を検証する。
  */
 
+#include "cadobject.h"
 #include "drawingdocument.h"
 #include <QSignalSpy>
 #include <QTest>
@@ -12,6 +13,49 @@
 class DocumentTests : public QObject {
     Q_OBJECT
 private slots:
+    /// @brief 派生図形の複製が識別子・形状を維持し、元の配置から独立することを検証する。
+    void clonedCadObjectsPreserveIdentityAndGeometry()
+    {
+        // text: フォント環境に依存せず検証できる1em字形と行ボックスの例。
+        TextGeometry text;
+        text.text = QStringLiteral("A");
+        text.fontFamily = QStringLiteral("fixture");
+        text.unitPath.addRect(QRectF(0, 0, 1, 1));
+        text.unitBounds = QRectF(0, 0, 2, 1);
+        // document: 現行の公開作成APIから五種類を生成する文書。
+        DrawingDocument document;
+        // ids: 文書の描画順で並ぶ五種類のUUID。
+        const QList<QUuid> ids{
+            document.addShape(QLineF(0, 0, 10, 0)),
+            document.addShape(QRectF(0, 0, 10, 5)),
+            document.addShape(CircleGeometry{{0, 0}, 10, 15, 90}),
+            document.addShape(QPolygonF{{0, 0}, {5, 0}, {0, 5}}),
+            document.addShape(text)
+        };
+        // deltaMm: 複製だけに適用する実寸mmの移動量。
+        const QPointF deltaMm(13, -7);
+        // id: 幾何・識別子を確認する図形のUUID。
+        for (const QUuid &id : ids) {
+            QVERIFY(!id.isNull());
+            // value: 確定図形から返る編集候補のコピー。
+            const ShapeData value = *document.shape(id);
+            // object: 元の状態を比較するための図形。
+            const auto object = makeCadObject(value);
+            // clone: 別個に移動できる同じ種類の複製。
+            auto clone = object->clone();
+            QVERIFY(clone->isValid(2));
+            QCOMPARE(clone->id(), id);
+            QCOMPARE(clone->layerId(), document.activeLayerId());
+            QCOMPARE(clone->kind(), value.kind());
+            QCOMPARE(clone->localPath(2), object->localPath(2));
+            clone->translate(deltaMm);
+            QCOMPARE(clone->boundingRect(2), object->boundingRect(2).translated(deltaMm));
+            QCOMPARE(clone->snapshot().positionMm, deltaMm);
+            QCOMPARE(object->position(), QPointF());
+            QCOMPARE(document.shape(id)->positionMm, QPointF());
+        }
+    }
+
     /// @brief 初期レイヤー・追加採番・名前検証・所属UUIDとレイヤー履歴を検証する。
     void layerIdentityAndHistory() {
         // document: 常に1つ以上のレイヤーを所有する文書。
