@@ -54,6 +54,10 @@ set(STAGECAD_SOURCES
     drawingsettings.cpp
     drawingsettings.h
     drawingview.cpp
+    cadtool.h
+    cadtool.cpp
+    scenesynchronizer.h
+    scenesynchronizer.cpp
     drawingview.h
     scaledialog.cpp
     scaledialog.h

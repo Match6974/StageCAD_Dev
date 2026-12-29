@@ -84,7 +84,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_pdfPlacement->setObjectName("pdfPlacement");
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName("workspaceTabs");
-    m_drawingView = new DrawingView(m_drawingSettings, m_tabs);
+    // document: アプリの確定図形を所有する文書。ビューは表示と入力を担当する。
+    auto *document = new DrawingDocument(this);
+    document->setLayerScale(document->activeLayerId(), m_drawingSettings->scaleDenominator());
+    m_drawingView = new DrawingView(m_drawingSettings, m_tabs, document);
     m_tabs->addTab(m_drawingView, tr("作業領域"));
     m_drawingView->scene()->addItem(new PdfPageItem(m_pdfPlacement));
     // コールバック: PDFの補正・ページ更新に合わせて、作業領域の表示可能範囲を更新する。

@@ -10,9 +10,11 @@
 #include <optional>
 #include "drawingtool.h"
 #include <QPolygonF>
-#include <QHash>
+#include <memory>
 #include <QUuid>
 
+class CadTool;
+class SceneSynchronizer;
 class DrawingSettings;
 class DrawingDocument;
 class QGraphicsEllipseItem;
@@ -33,7 +35,9 @@ public:
     /// @brief 図形モデル・シーン・用紙を作り、座標表示と入力処理を接続する。
     /// @param settings 作業領域の縮尺・用紙設定。参照先は呼び出し側が管理する。
     /// @param parent Qtの親オブジェクト。親子関係で寿命を管理し、nullptrなら親を設定しない。
-    explicit DrawingView(DrawingSettings *settings, QWidget *parent = nullptr);
+    /// @param document 参照する文書。nullptrの場合は単独ビュー用の子文書を生成する。
+    explicit DrawingView(DrawingSettings *settings, QWidget *parent = nullptr,
+                         DrawingDocument *document = nullptr);
     /// @brief 基底ビューの破棄で選択通知が発生する前に、接続と選択モデルを解放する。
     ~DrawingView() override;
     /// @brief 用紙表示の基準倍率に対する画面ズーム倍率を返す。
@@ -62,13 +66,13 @@ public:
     /// @brief 作業領域の描画・選択編集が許可されているかを返す。
     bool drawingEnabled() const { return m_drawingEnabled; }
     /// @brief 作成途中の図形で指定済みの点数を返す。
-    int draftPointCount() const { return m_draftPoints.size(); }
+    int draftPointCount() const;
     /// @brief 現在の多角形を、測定やパンと競合せず有効な面として閉じられるかを返す。
     bool canFinishPolygon() const;
     /// @brief 現在のツールと作成途中の状態に対応する操作案内を返す。
     QString drawingHint() const;
     /// @brief 描画順の表示アイテムを参照する。形状変更は共通モデルを通して行う。
-    const QList<QGraphicsItem*> &shapeItems() const { return m_shapes; }
+    const QList<QGraphicsItem*> &shapeItems() const;
     /// @brief 現在選択されている、管理対象の表示アイテムを描画順で返す。
     QList<QGraphicsItem*> selectedShapeItems() const;
     /// @brief 未確定の移動を取り消し、全図形の選択を解除する。
@@ -192,9 +196,6 @@ private:
     void notifyDrawingState();
     /// @brief 現在のツールが直線・四角・円・多角形の描画ツールかを返す。
     bool isDrawingTool() const;
-    /// @brief 2点から直線・四角・円を作り、共通モデルへの追加が成功した場合だけ確定する。
-    /// @param secondMm 指定した2点目の実寸座標（mm）。
-    bool commitShape(QPointF secondMm);
     /// @brief 2点が画面上の6px以内にあるかを判定する。ズームで判定幅を変えない。
     /// @param pointMm 指定点の実寸座標（mm）。
     /// @param vertexMm 比較対象の頂点の実寸座標（mm）。
@@ -208,12 +209,8 @@ private:
     /// @brief ドラッグの一時状態を終了する。確定時だけモデルを更新し、取消時は元の表示へ戻す。
     /// @param commit 一時的な移動をモデルへ確定するか、元の位置へ戻すか。
     void endShapeMove(bool commit);
-    /// @brief モデルの形状・配置を表示へ反映する。新規図形の場合は描画アイテムも作る。
-    /// @param id 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
-    void syncShape(const QUuid &id);
-    /// @brief 削除通知の図形IDに対応する表示アイテムを破棄し、選択表示と範囲を更新する。
-    /// @param id 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
-    void removeShapeItem(const QUuid &id);
+    /// @brief 同期済みシーンの表示範囲とカメラを更新する。
+    void refreshSceneView();
 
     // m_scaleConnection: 設定が先に破棄されても安全に解除できる、縮尺の双方向同期接続。
     QMetaObject::Connection m_scaleConnection;
@@ -263,20 +260,13 @@ private:
     bool m_ignoreDrawingRelease = false;
     // m_drawShift: 描画プレビューにShift角度制限を適用する状態。
     bool m_drawShift = false;
-    // m_draftPoints: 作成途中の図形に指定した点列（実寸mm）。
-    QPolygonF m_draftPoints;
-    // m_draftHover: 作成途中のプレビュー用カーソル位置（実寸mm）。
-    std::optional<QPointF> m_draftHover;
-    // m_document: ビューがQObjectの子として所有する、確定済み図形のモデル。
-    DrawingDocument *m_document;
+    std::unique_ptr<CadTool> m_drawingTool; // 作図モードの未確定点とプレビューを所有する。
+    DrawingDocument *m_document; // アプリの文書を参照する。単独ビューの場合はQObjectの子。
+    std::unique_ptr<SceneSynchronizer> m_sceneSync; // 確定図形をシーンへ投影する。
     // m_selectionModel: ビューが所有する選択UUIDの正本。描画アイテムを保持しない。
     ShapeSelectionModel *m_selectionModel;
     // m_syncingSelection: 選択表示の反映中にシーンの通知が再入するのを防ぐガード。
     bool m_syncingSelection = false;
-    // m_shapeGraphics: 図形UUIDから、シーンが所有する表示アイテムを引く対応表。
-    QHash<QUuid, QGraphicsItem*> m_shapeGraphics;
-    // m_shapes: シーンが所有する描画アイテムへの参照を表示順に保持する。正本の形状はモデルにある。
-    QList<QGraphicsItem*> m_shapes; // Display order, not the authoritative geometry.
     // m_moveDelta: ドラッグ中で最後に有効だった移動量（実寸mm）。確定するまでモデルへ反映しない。
     QPointF m_moveDelta;
     // m_selectionMenu: ビューが所有する、図形削除用の右クリックメニュー。

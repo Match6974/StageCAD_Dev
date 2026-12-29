@@ -128,6 +128,10 @@ public:
     bool redo();
 
 signals:
+    /// @brief 一操作の確定範囲を表示同期のために一括通知する。
+    /// @param upserted 追加・変更された図形UUID。
+    /// @param removed 削除された図形UUID。
+    void shapesCommitted(const QList<QUuid> &upserted, const QList<QUuid> &removed);
     /// @brief レイヤーの追加・属性・アクティブ状態の変更後に通知する。
     void layersChanged();
     /// @brief 履歴の可否が変わったときに通知する。メニューと表示バーは同じ履歴を参照する。

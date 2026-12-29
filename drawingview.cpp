@@ -6,7 +6,8 @@
 #include "drawingview.h"
 #include "drawingsettings.h"
 #include "drawingdocument.h"
-#include "cadobject.h"
+#include "cadtool.h"
+#include "scenesynchronizer.h"
 #include "shapeselectionmodel.h"
 
 #include <QGraphicsRectItem>
@@ -15,8 +16,6 @@
 #include <QGraphicsPolygonItem>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QStyleOptionGraphicsItem>
-#include <QPainterPathStroker>
 #include <QContextMenuEvent>
 #include <QMenu>
 #include <QResizeEvent>
@@ -27,92 +26,13 @@
 #include <QScrollBar>
 #include <algorithm>
 #include <cmath>
-#include <array>
 #include <limits>
 
 namespace {
-/// @brief 標準アイテムの型と面描画を維持し、開いた形状だけを閉じずに描画する。シーンが所有する。
-/// @tparam Base 円または多角形の標準描画アイテム。
-template<class Base> class OpenShapeItem : public Base {
-public:
-    /// @brief 開閉状態とローカル実寸パスを同期する。
-    /// @param path 描画する開いたパス（実寸mm）。
-    /// @param open 面を塗らず、終点と始点を結ばないかどうか。
-    void setOpenPath(const QPainterPath &path, bool open) { m_path = path; m_open = open; this->update(); }
-    /// @brief 開いた形状のヒット領域には線幅だけを与える。
-    QPainterPath shape() const override {
-        if (!m_open) return Base::shape();
-        // stroker: 開いた線だけをヒット対象にする生成器。
-        QPainterPathStroker stroker; stroker.setWidth(this->pen().widthF()); return stroker.createStroke(m_path);
-    }
-    /// @brief 真円・閉多角形では標準描画、円弧・開多角形では線だけを描画する。
-    /// @param painter Qtが所有する描画コンテキスト。
-    /// @param option 選択状態などの描画情報。
-    /// @param widget 描画先。所有権は取得しない。
-    void paint(QPainter *painter,const QStyleOptionGraphicsItem *option,QWidget *widget) override {
-        if (!m_open) { Base::paint(painter,option,widget); return; }
-        painter->save(); painter->setPen(this->pen()); painter->setBrush(Qt::NoBrush); painter->drawPath(m_path);
-        if (option->state & QStyle::State_Selected) {
-            // selectionPen: ズームに依存しない選択枠用の画面線幅。
-            QPen selectionPen(Qt::black,0,Qt::DashLine); painter->setPen(selectionPen); painter->drawRect(this->boundingRect());
-        }
-        painter->restore();
-    }
-private:
-    // m_path: 終点と始点を結ばずに描画するローカル実寸形状。
-    QPainterPath m_path;
-    // m_open: 標準の塗りつぶし描画を使わない場合だけtrue。
-    bool m_open = false;
-};
-
 /// @brief 座標の各成分が有限で、実寸mmの許容範囲内にあるかを返す。
 /// @param point 用紙中心基準の実寸座標（mm）。
 bool validPoint(QPointF point) { return ShapeData::validPoint(point); }
-/// @brief 全頂点が有効で、同一直線上にない3点以上を含むかを確認する。
-/// @param points 指定順に並ぶ多角形の頂点列（実寸mm）。
-bool validPolygon(const QPolygonF &points) { return ShapeData::validPolygon(points); }
-
-/// @brief 始点を基準に、最も近い許可角度へ終点を射影する。入出力は実寸mm。
-/// @param first 用紙中心基準の実寸座標（mm）。
-/// @param point 用紙中心基準の実寸座標（mm）。
-QPointF constrainedLinePoint(QPointF first, QPointF point)
-{
-    // pi: 度とラジアンの変換に使う円周率。
-    constexpr double pi = 3.14159265358979323846;
-    // delta: 開始位置から加える移動量（実寸mm）。
-    const QPointF delta = point - first;
-    if (delta.isNull()) return point;
-    // angle: 線分または候補方向の角度（ラジアン、テスト入力では度）。
-    const double angle = std::atan2(delta.y(), delta.x());
-    // angles: Shiftで許可する全象限の角度一覧（度）。
-    const std::array<int, 16> angles = {0, 30, 45, 60, 90, 120, 135, 150,
-                                      180, 210, 225, 240, 270, 300, 315, 330};
-    // nearest: 現在までに見つかった最も近い許可角度（ラジアン）。
-    // difference: 候補角度との最小の差（ラジアン）。
-    double nearest = 0, difference = std::numeric_limits<double>::max();
-    // degrees: 許可方向を走査するときの角度（度）。
-    for (const int degrees : angles) {
-        // candidate: 比較対象の許可角度またはツールボタン。
-        const double candidate = degrees * pi / 180;
-        // distance: 候補方向との角度差の絶対値（ラジアン）。
-        const double distance = std::abs(std::remainder(angle - candidate, 2 * pi));
-        if (distance < difference) { nearest = candidate; difference = distance; }
-    }
-    // direction: 選んだ許可角度の単位方向ベクトル。
-    const QPointF direction(std::cos(nearest), std::sin(nearest));
-    // projected: 線分を許可方向へ射影した長さ（実寸mm）。
-    const double projected = delta.x() * direction.x() + delta.y() * direction.y();
-    return first + direction * projected;
-}
-
-/// @brief 画面上の線幅がズームで変化しない、確定図形用のペンを返す。
-QPen shapePen()
-{
-    // pen: 画面上の線や選択マーカーに使う描画ペン。
-    QPen pen(QColor("#182b3d"), 1.5); pen.setCosmetic(true); return pen;
-}
-
-/// @brief 確定した面図形に使う半透明の塗りを返す。
+/// @brief プレビューの面を確定描画と揃えた色で表示する。
 QBrush shapeBrush() { return QColor(95, 155, 215, 65); }
 }
 
@@ -124,7 +44,7 @@ void DrawingView::highlightVertex(QPointF point,bool visible)
     if (!m_vertexMarker) {
         m_vertexMarker = scene()->addEllipse(-4,-4,8,8,QPen(QColor("#c35100"),1),QBrush(QColor("#ffdf60")));
         m_vertexMarker->setFlag(QGraphicsItem::ItemIgnoresTransformations);
-        m_vertexMarker->setAcceptedMouseButtons(Qt::NoButton); m_vertexMarker->setZValue(m_shapes.size()+1);
+        m_vertexMarker->setAcceptedMouseButtons(Qt::NoButton); m_vertexMarker->setZValue(shapeItems().size()+1);
     }
     m_vertexMarker->setPos(point); m_vertexMarker->setVisible(visible); viewport()->update();
 }
@@ -132,14 +52,24 @@ void DrawingView::highlightVertex(QPointF point,bool visible)
 /// @brief 図形モデル・シーン・用紙を作り、座標表示と入力処理を接続する。
 /// @param settings 作業領域の縮尺・用紙設定。参照先は呼び出し側が管理する。
 /// @param parent Qtの親オブジェクト。親子関係で寿命を管理し、nullptrなら親を設定しない。
-DrawingView::DrawingView(DrawingSettings *settings, QWidget *parent)
+/// @param document アプリが所有する文書。単独使用時はnullptr。
+DrawingView::DrawingView(DrawingSettings *settings, QWidget *parent, DrawingDocument *document)
     : QGraphicsView(parent), m_settings(settings)
 {
     setObjectName("drawingView");
     setScene(new QGraphicsScene(this));
-    m_document = new DrawingDocument(this); m_document->setObjectName("drawingDocument");
-    // 単独ビューを既存縮尺で作る場合も、最初のレイヤーと表示変換を一致させる。
-    m_document->setLayerScale(m_document->activeLayerId(),m_settings->scaleDenominator());
+    m_document = document ? document : new DrawingDocument(this);
+    m_document->setObjectName("drawingDocument");
+    if (document) {
+        m_settings->setScaleDenominator(m_document->layer(m_document->activeLayerId())->scaleDenominator);
+    } else {
+        m_document->setLayerScale(m_document->activeLayerId(), m_settings->scaleDenominator());
+    }
+    m_sceneSync = std::make_unique<SceneSynchronizer>(*m_document, *scene());
+    // existing: 外部文書が既に所有する図形を最初に投影するためのUUID。
+    QList<QUuid> existing;
+    for (const auto &id : m_document->drawOrder()) existing.append(id);
+    m_sceneSync->apply(existing, {});
     m_selectionModel = new ShapeSelectionModel(m_document, this);
     m_selectionModel->setObjectName("shapeSelectionModel");
     // コールバック: 外部からの選択変更でも未確定移動を取り消し、表示と通知を更新する。
@@ -160,12 +90,19 @@ DrawingView::DrawingView(DrawingSettings *settings, QWidget *parent)
         // active: 今回の表示換算へ反映するアクティブレイヤーの値。
         const auto active = m_document->layer(m_document->activeLayerId());
         if (active) m_settings->setScaleDenominator(active->scaleDenominator);
-        // id: 表示属性を再適用する確定図形のUUID。
-        for (const auto &id : m_document->drawOrder()) syncShape(id);
+        m_sceneSync->updateLayers();
+        refreshSceneView();
     });
-    connect(m_document, &DrawingDocument::shapeAdded, this, &DrawingView::syncShape);
-    connect(m_document, &DrawingDocument::shapeChanged, this, &DrawingView::syncShape);
-    connect(m_document, &DrawingDocument::shapeRemoved, this, &DrawingView::removeShapeItem);
+    // コールバック: 変更図形をまとめて投影し、表示範囲の再計算を一度にする。
+    connect(m_document, &DrawingDocument::shapesCommitted, this,
+            [this](const QList<QUuid> &upserted, const QList<QUuid> &removed) {
+        {
+            // guard: アイテム削除中のQt選択通知による再入を抑制する。
+            QScopedValueRollback<bool> guard(m_syncingSelection, true);
+            m_sceneSync->apply(upserted, removed);
+        }
+        refreshSceneView();
+    });
     m_selectionMenu = new QMenu(this); m_selectionMenu->setObjectName("shapeSelectionMenu");
     // remove: 右クリックメニューの削除アクション。親メニューが所有する。
     auto *remove = m_selectionMenu->addAction(tr("削除")); remove->setObjectName("deleteSelectedShapesAction");
@@ -249,6 +186,7 @@ bool DrawingView::setActiveTool(DrawingTool tool)
         cancelDrawing();
         m_panning = false;
         m_activeTool = tool;
+        m_drawingTool = makeCadTool(tool);
         updateInteractionCursor();
         emit activeToolChanged(tool);
         notifyDrawingState();
@@ -259,8 +197,7 @@ bool DrawingView::setActiveTool(DrawingTool tool)
 /// @brief 現在のツールが図形または文字の作成ツールかを返す。
 bool DrawingView::isDrawingTool() const
 {
-    return m_activeTool == DrawingTool::Line || m_activeTool == DrawingTool::Rectangle
-        || m_activeTool == DrawingTool::Circle || m_activeTool == DrawingTool::Polygon || m_activeTool == DrawingTool::Text;
+    return m_drawingTool != nullptr;
 }
 
 /// @brief 現在のツールと作成途中の状態に対応する操作案内を返す。
@@ -273,9 +210,9 @@ QString DrawingView::drawingHint() const
     if (m_activeTool == DrawingTool::Pan) return tr("左ドラッグで画面を移動します。");
     if (m_activeTool == DrawingTool::Text) return tr("文字の基準点（Alignment Point）を指定してください。横書きで入力します。");
     if (m_activeTool == DrawingTool::Polygon)
-        return m_draftPoints.isEmpty() ? tr("最初の頂点を指定してください。")
+        return draftPointCount() == 0 ? tr("最初の頂点を指定してください。")
             : tr("頂点を追加します。始点か終点のダブルクリックで完了。Delで1点戻り、Escで中止します。");
-    if (m_draftPoints.isEmpty())
+    if (draftPointCount() == 0)
         return m_activeTool == DrawingTool::Circle ? tr("円の中心を指定してください。") : tr("始点を指定してください。");
     if (m_activeTool == DrawingTool::Circle) return tr("円周上の点を指定してください。Escで中止します。");
     if (m_activeTool == DrawingTool::Rectangle) return tr("対角の頂点を指定してください。Escで中止します。");
@@ -293,7 +230,8 @@ void DrawingView::notifyDrawingState()
 /// @brief 作成途中の頂点とプレビューを破棄する。確定済み図形は残す。
 void DrawingView::cancelDrawing()
 {
-    m_draftPoints.clear(); m_draftHover.reset(); m_drawPressed = false; m_drawShift = false;
+    if (m_drawingTool) m_drawingTool->cancel();
+    m_drawPressed = false; m_drawShift = false;
     notifyDrawingState();
 }
 
@@ -325,51 +263,38 @@ bool DrawingView::submitDrawingPoint(QPointF point, bool constrainLine)
         emit drawingHintChanged(tr("座標は±10000000mm以内の有限の数値で指定してください。"));
         return false;
     }
-    if (m_activeTool == DrawingTool::Text) { emit textCreationRequested(point); return true; }
-    if (m_activeTool == DrawingTool::Line && constrainLine && !m_draftPoints.isEmpty())
-        point = constrainedLinePoint(m_draftPoints.first(), point);
-    if (!validPoint(point)) return false;
-    if (m_draftPoints.isEmpty()) {
-        m_draftPoints.append(point); m_draftHover = point;
-        notifyDrawingState(); return true;
+    // result: ツールから返る登録候補・未確定状態・拒否理由。
+    const auto result = m_drawingTool->submit({point, constrainLine});
+    switch (result.status) {
+    case DraftResult::Status::Staged:
+        notifyDrawingState();
+        return true;
+    case DraftResult::Status::TextAnchor:
+        emit textCreationRequested(point);
+        return true;
+    case DraftResult::Status::DuplicateVertex:
+        emit drawingHintChanged(tr("多角形は始点か終点のダブルクリック、または「多角形を完了」で閉じます。"));
+        return false;
+    case DraftResult::Status::InvalidPoint:
+        return false;
+    case DraftResult::Status::Ready:
+        break;
     }
-    if (m_activeTool == DrawingTool::Polygon) {
-        if (point == m_draftPoints.last() || point == m_draftPoints.first()) {
-            emit drawingHintChanged(tr("多角形は始点か終点のダブルクリック、または「多角形を完了」で閉じます。"));
-            return false;
-        }
-        m_draftPoints.append(point); m_draftHover = point;
-        notifyDrawingState(); return true;
-    }
-    return commitShape(point);
-}
-
-/// @brief 2点から直線・四角・円を作り、共通モデルへの追加が成功した場合だけ確定する。
-/// @param second 用紙中心基準の実寸座標（mm）。
-bool DrawingView::commitShape(QPointF second)
-{
-    // first: 用紙中心基準の実寸座標（mm）。
-    const QPointF first = m_draftPoints.first();
-    // geometry: 2点から生成した確定候補の形状データ（実寸mm）。
-    ShapeGeometry geometry;
-    if (m_activeTool == DrawingTool::Line) geometry = QLineF(first, second);
-    else if (m_activeTool == DrawingTool::Rectangle) geometry = QRectF(first, second).normalized();
-    else if (m_activeTool == DrawingTool::Circle) geometry = CircleGeometry{first, QLineF(first, second).length()};
-    else return false;
-    if (m_document->addShape(geometry).isNull()) {
+    if (m_document->addShape(*result.geometry).isNull()) {
         emit drawingHintChanged(tr("大きさが0の図形や、範囲外の図形は作成できません。終点を指定し直してください。"));
         return false;
     }
-    // created: 今回確定した図形を作成したツールの種類。
-    const DrawingTool created = m_activeTool;
-    cancelDrawing(); emit shapeCreated(created);
+    // created: 今回の確定を担当した作図ツール。
+    const auto created = m_activeTool;
+    cancelDrawing();
+    emit shapeCreated(created);
     return true;
 }
 
 /// @brief 現在の多角形を、測定やパンと競合せず有効な面として閉じられるかを返す。
 bool DrawingView::canFinishPolygon() const
 {
-    return m_drawingEnabled && m_document->canCreateShape() && !m_picking && !m_panning && m_activeTool == DrawingTool::Polygon && validPolygon(m_draftPoints);
+    return m_drawingEnabled && m_document->canCreateShape() && !m_picking && !m_panning && m_drawingTool && m_drawingTool->polygonToClose().has_value();
 }
 
 /// @brief 頂点順を保った多角形をモデルへ追加する。不成立なら作成途中の頂点を残す。
@@ -379,119 +304,27 @@ bool DrawingView::finishPolygon()
         emit drawingHintChanged(tr("多角形には同一直線上にない3点以上が必要です。"));
         return false;
     }
-    if (m_document->addShape(m_draftPoints).isNull()) return false;
+    if (m_document->addShape(*m_drawingTool->polygonToClose()).isNull()) return false;
     cancelDrawing(); emit shapeCreated(DrawingTool::Polygon);
     return true;
 }
 
-/// @brief このビューが管理する表示アイテムの図形UUIDを返す。管理外なら空のUUID。
-/// @param item シーンが所有する図形の表示アイテムへの参照。正本データはUUIDでモデルから取得する。
-QUuid DrawingView::shapeId(const QGraphicsItem *item) const
-{
-    if (!m_shapes.contains(const_cast<QGraphicsItem*>(item))) return {};
-    return item->data(ShapeIdRole).toUuid();
-}
+/// @copydoc DrawingView::shapeId
+QUuid DrawingView::shapeId(const QGraphicsItem *item) const { return m_sceneSync->shapeId(item); }
 
-/// @brief モデルの形状・配置を表示へ反映する。新規図形の場合は描画アイテムも作る。
-/// @param id 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
-void DrawingView::syncShape(const QUuid &id)
-{
-    // data: 検証・追加・表示同期に使う図形データ。
-    const auto data = m_document->shape(id);
-    if (!data) return;
-    // item: シーンが所有する図形の表示アイテムへの参照。正本データはUUIDでモデルから取得する。
-    auto *item = m_shapeGraphics.value(id, nullptr);
-    // added: モデルから初めて表示アイテムを作る必要があるかどうか。
-    const bool added = !item;
-    // tool: 現在処理するツールの種類。
-    DrawingTool tool = DrawingTool::Line;
-    switch (data->kind()) {
-    case ShapeKind::Line:
-        if (!item) item = scene()->addLine({}, shapePen());
-        qgraphicsitem_cast<QGraphicsLineItem*>(item)->setLine(std::get<QLineF>(data->geometryMm));
-        break;
-    case ShapeKind::Rectangle:
-        tool = DrawingTool::Rectangle;
-        if (!item) item = scene()->addRect({}, shapePen(), shapeBrush());
-        qgraphicsitem_cast<QGraphicsRectItem*>(item)->setRect(std::get<QRectF>(data->geometryMm));
-        break;
-    case ShapeKind::Circle: {
-        tool = DrawingTool::Circle;
-        // circle: 対象の円形状またはその描画アイテム。
-        const auto circle = std::get<CircleGeometry>(data->geometryMm);
-        // radius: 円の外接矩形の対角へ向かう半径ベクトル（実寸mm）。
-        const QPointF radius(circle.radiusMm, circle.radiusMm);
-        if (!item) {
-            item = new OpenShapeItem<QGraphicsEllipseItem>(); scene()->addItem(item);
-            qgraphicsitem_cast<QGraphicsEllipseItem*>(item)->setPen(shapePen());
-            qgraphicsitem_cast<QGraphicsEllipseItem*>(item)->setBrush(shapeBrush());
-        }
-        qgraphicsitem_cast<QGraphicsEllipseItem*>(item)->setRect(QRectF(circle.centerMm - radius, circle.centerMm + radius));
-        static_cast<OpenShapeItem<QGraphicsEllipseItem>*>(item)->setOpenPath(data->localPath(),!data->isFilled());
-        break;
-    }
-    case ShapeKind::Text:
-        tool = DrawingTool::Text;
-        if (!item) item = scene()->addPath({});
-        qgraphicsitem_cast<QGraphicsPathItem*>(item)->setPath(m_document->shapePath(*data));
-        break;
-    case ShapeKind::Polygon:
-        tool = DrawingTool::Polygon;
-        if (!item) {
-            item = new OpenShapeItem<QGraphicsPolygonItem>(); scene()->addItem(item);
-            qgraphicsitem_cast<QGraphicsPolygonItem*>(item)->setPen(shapePen());
-            qgraphicsitem_cast<QGraphicsPolygonItem*>(item)->setBrush(shapeBrush());
-        }
-        qgraphicsitem_cast<QGraphicsPolygonItem*>(item)->setPolygon(std::get<QPolygonF>(data->geometryMm));
-        static_cast<OpenShapeItem<QGraphicsPolygonItem>*>(item)->setOpenPath(data->localPath(),!data->isFilled());
-        break;
-    }
-    // owner: 表示と編集可否を決める所属レイヤー。
-    const auto owner = m_document->layer(data->layerId);
-    // visibility: 縮尺による一時的な非表示を含む実効状態。
-    const auto visibility = m_document->effectiveLayerVisibility(data->layerId);
-    // pen: グレイ参照では色だけを変え、画面線幅を維持するペン。
-    QPen pen = shapePen();
-    // brush: 通常の面表示または参照用の薄いグレイ塗り。
-    QBrush brush = shapeBrush();
-    if (visibility == LayerVisibility::Gray) { pen.setColor(QColor("#999999")); brush = QColor(160,160,160,35); }
-    if (data->kind() == ShapeKind::Text) {
-        auto *text = qgraphicsitem_cast<QGraphicsPathItem*>(item); // 字形のみ塗る。行ボックスの背景は描かない。
-        text->setPen(Qt::NoPen); text->setBrush(pen.color());
-    }
-    else if (auto *line = qgraphicsitem_cast<QGraphicsLineItem*>(item)) line->setPen(pen);
-    else if (auto *rect = qgraphicsitem_cast<QGraphicsRectItem*>(item)) { rect->setPen(pen); rect->setBrush(brush); }
-    else if (auto *ellipse = qgraphicsitem_cast<QGraphicsEllipseItem*>(item)) { ellipse->setPen(pen); ellipse->setBrush(brush); }
-    else if (auto *polygon = qgraphicsitem_cast<QGraphicsPolygonItem*>(item)) { polygon->setPen(pen); polygon->setBrush(brush); }
-    item->setVisible(owner && visibility != LayerVisibility::Hidden);
-    item->setFlag(QGraphicsItem::ItemIsSelectable,m_document->canEditShape(data->id));
-    item->setTransform(data->rectangleTransform());
-    item->setPos(data->positionMm);
-    if (added) {
-        item->setData(ShapeIdRole, id); item->setData(ShapeToolRole, QVariant::fromValue(tool));
-        m_shapeGraphics.insert(id, item); m_shapes.append(item);
-    }
-    // Undoで途中の図形を復元した場合も、モデルの描画順へ表示順・ヒット判定順を揃える。
-    m_shapes.clear();
-    // id: 文書が保持する元の描画順の図形UUID。
-    for (const auto &id : m_document->drawOrder()) {
-        // graphics: すでに復元済みの表示アイテム。シーンが所有する。
-        auto *graphics = m_shapeGraphics.value(id,nullptr);
-        if (graphics) { graphics->setZValue(m_shapes.size()); m_shapes.append(graphics); }
-    }
-    if (m_vertexMarker) m_vertexMarker->setZValue(m_shapes.size()+1);
-    updateSceneBounds(); setViewCenter(m_viewCenter); viewport()->update();
-}
+/// @copydoc DrawingView::shapeItems
+const QList<QGraphicsItem *> &DrawingView::shapeItems() const { return m_sceneSync->items(); }
 
-/// @brief 削除通知の図形IDに対応する表示アイテムを破棄し、選択表示と範囲を更新する。
-/// @param id 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
-void DrawingView::removeShapeItem(const QUuid &id)
+/// @copydoc DrawingView::draftPointCount
+int DrawingView::draftPointCount() const { return m_drawingTool ? m_drawingTool->points().size() : 0; }
+
+/// @copydoc DrawingView::refreshSceneView
+void DrawingView::refreshSceneView()
 {
-    // item: シーンが所有する図形の表示アイテムへの参照。正本データはUUIDでモデルから取得する。
-    auto *item = m_shapeGraphics.take(id);
-    if (!item) return;
-    m_shapes.removeOne(item); delete item;
-    updateSceneBounds(); setViewCenter(m_viewCenter); viewport()->update();
+    if (m_vertexMarker) m_vertexMarker->setZValue(shapeItems().size() + 1);
+    updateSceneBounds();
+    setViewCenter(m_viewCenter);
+    viewport()->update();
 }
 
 /// @brief 現在選択されている、管理対象の表示アイテムを描画順で返す。
@@ -500,7 +333,7 @@ QList<QGraphicsItem*> DrawingView::selectedShapeItems() const
     // result: 描画順に集める選択済みアイテムの参照リスト。所有権はシーンに残る。
     QList<QGraphicsItem*> result;
     // item: シーンが所有する図形の表示アイテムへの参照。正本データはUUIDでモデルから取得する。
-    for (auto *item : m_shapes) if (m_selectionModel->contains(shapeId(item))) result.append(item);
+    for (auto *item : shapeItems()) if (m_selectionModel->contains(shapeId(item))) result.append(item);
     return result;
 }
 
@@ -511,7 +344,7 @@ void DrawingView::syncSelectionDisplay()
     // syncing: アイテムの選択フラグ変更によるシーン通知をこのスコープだけ抑制する。
     QScopedValueRollback<bool> syncing(m_syncingSelection, true);
     // item: シーンが所有する表示アイテム。選択モデルに一致する見た目だけを設定する。
-    for (auto *item : m_shapes) item->setSelected(m_selectionModel->contains(shapeId(item)));
+    for (auto *item : shapeItems()) item->setSelected(m_selectionModel->contains(shapeId(item)));
     viewport()->update();
 }
 
@@ -526,30 +359,7 @@ void DrawingView::clearShapeSelection()
 /// @param pixel 入力・表示位置を比較する画面座標（px）。
 QGraphicsItem *DrawingView::shapeAt(QPoint pixel) const
 {
-    // Hit tolerance is in screen pixels so thin lines remain usable at any scale.
-    // stroker: 細い輪郭の周囲へ画面px単位の選択許容幅を与える生成器。
-    QPainterPathStroker stroker; stroker.setWidth(12);
-    // it: 手前から図形を調べる逆順イテレータ。
-    for (auto it = m_shapes.crbegin(); it != m_shapes.crend(); ++it) {
-        // item: シーンが所有する図形の表示アイテムへの参照。正本データはUUIDでモデルから取得する。
-        auto *item = *it;
-        if (!item->isVisible()) continue;
-        // data: 検証・追加・表示同期に使う図形データ。
-        const auto data = m_document->shape(shapeId(item));
-        if (!data || !m_document->canEditShape(data->id)) continue;
-        // path: 実寸形状を画面座標へ変換した選択判定用パス（px）。
-        if (data->kind() == ShapeKind::Text) {
-            // bounds: 空白・改行の隙間も含め、文字全体を選択できる表示上の行ボックス。
-            const QRectF bounds=m_document->shapeBounds(*data).translated(item->pos()-data->positionMm);
-            if (viewportTransform().mapRect(bounds).adjusted(-3,-3,3,3).contains(pixel)) return item;
-            continue;
-        }
-        const QPainterPath path = viewportTransform().map(m_document->shapePath(*data).translated(item->pos()));
-        // filled: 選択判定で線の近傍だけでなく面の内部も対象にするかどうか。
-        const bool filled = data->isFilled();
-        if ((filled && path.contains(pixel)) || stroker.createStroke(path).contains(pixel)) return item;
-    }
-    return nullptr;
+    return m_sceneSync->shapeAt(pixel, viewportTransform());
 }
 
 /// @brief ドラッグの一時状態を終了する。確定時だけモデルを更新し、取消時は元の表示へ戻す。
@@ -647,14 +457,7 @@ void DrawingView::updateSceneBounds()
     const QRectF paperBounds = m_paper->rect().adjusted(-margin, -margin, margin, margin);
     // bounds: 検証・描画・測定対象の外接矩形（特記がなければ実寸mm）。
     QRectF bounds = m_contentBounds.isEmpty() ? paperBounds : paperBounds.united(m_contentBounds);
-    // id: 描画順に処理する確定図形のUUID。
-    for (const auto &id : m_document->drawOrder()) {
-        // object: 境界の計算中だけ参照する確定図形。
-        const auto *object = m_document->findObject(id);
-        Q_ASSERT(object);
-        bounds = bounds.united(m_document->shapeBounds(*object).adjusted(-1, -1, 1, 1));
-    }
-    scene()->setSceneRect(bounds);
+    scene()->setSceneRect(m_sceneSync->combinedBounds(bounds));
 }
 
 /// @brief 指定中心を保ち、用紙換算と画面ズームを合わせた表示変換を適用する。
@@ -774,7 +577,7 @@ void DrawingView::mouseMoveEvent(QMouseEvent *event)
     } else if (m_drawingEnabled && m_document->canCreateShape() && isDrawingTool()) {
         if (m_drawPressed && (event->pos() - m_pressPosition).manhattanLength() >= QApplication::startDragDistance())
             m_dragged = true;
-        m_draftHover = validPoint(point) ? std::optional<QPointF>(point) : std::nullopt;
+        m_drawingTool->setHover(validPoint(point) ? std::optional<QPointF>(point) : std::nullopt);
         m_drawShift = event->modifiers().testFlag(Qt::ShiftModifier);
         viewport()->update();
     }
@@ -868,8 +671,8 @@ void DrawingView::mouseReleaseEvent(QMouseEvent *event)
             if (!pressed || m_dragged) return;
             // point: 用紙中心基準の実寸座標（mm）。
             const QPointF point = mapToScene(event->pos());
-            if (m_activeTool == DrawingTool::Polygon && !m_draftPoints.isEmpty()
-                && (nearDraftVertex(point, m_draftPoints.last()) || nearDraftVertex(point, m_draftPoints.first()))) {
+            if (m_activeTool == DrawingTool::Polygon && draftPointCount() != 0
+                && (nearDraftVertex(point, m_drawingTool->points().last()) || nearDraftVertex(point, m_drawingTool->points().first()))) {
                 emit drawingHintChanged(tr("始点か終点をダブルクリックすると多角形を完了します。"));
                 return;
             }
@@ -920,10 +723,10 @@ void DrawingView::mouseDoubleClickEvent(QMouseEvent *event)
     }
     if (!m_picking && m_drawingEnabled && m_document->canCreateShape() && isDrawingTool() && event->button() == Qt::LeftButton) {
         m_drawPressed = false; m_ignoreDrawingRelease = true;
-        if (m_activeTool == DrawingTool::Polygon && !m_draftPoints.isEmpty()) {
+        if (m_activeTool == DrawingTool::Polygon && draftPointCount() != 0) {
             // point: 用紙中心基準の実寸座標（mm）。
             const QPointF point = mapToScene(event->pos());
-            if (nearDraftVertex(point, m_draftPoints.first()) || nearDraftVertex(point, m_draftPoints.last()))
+            if (nearDraftVertex(point, m_drawingTool->points().first()) || nearDraftVertex(point, m_drawingTool->points().last()))
                 finishPolygon();
         }
         event->accept(); return;
@@ -948,12 +751,12 @@ void DrawingView::keyPressEvent(QKeyEvent *event)
         }
         if (event->key() == Qt::Key_Delete) { deleteSelectedShapes(); event->accept(); return; }
     }
-    if (m_drawingEnabled && !m_draftPoints.isEmpty()) {
+    if (m_drawingEnabled && draftPointCount() != 0) {
         if (event->key() == Qt::Key_Escape) {
             cancelDrawing(); event->accept(); return;
         }
         if (event->key() == Qt::Key_Delete && m_activeTool == DrawingTool::Polygon) {
-            m_draftPoints.removeLast(); notifyDrawingState(); event->accept(); return;
+            m_drawingTool->removeLastPoint(); notifyDrawingState(); event->accept(); return;
         }
         if (event->key() == Qt::Key_Shift) { m_drawShift = true; viewport()->update(); }
     }
@@ -974,7 +777,7 @@ void DrawingView::leaveEvent(QEvent *event)
 {
     emit cursorLeft();
     m_hover.reset();
-    m_draftHover.reset();
+    if (m_drawingTool) m_drawingTool->setHover(std::nullopt);
     viewport()->update();
     QGraphicsView::leaveEvent(event);
 }
@@ -1022,33 +825,29 @@ void DrawingView::drawForeground(QPainter *painter, const QRectF &)
             painter->drawLine(*m_first, *m_hover);
         }
     }
-    if (m_drawingEnabled && !m_draftPoints.isEmpty()) {
+    if (m_drawingEnabled && draftPointCount() != 0) {
         // draftPen: 作成途中の図形を破線で表示するペン。
         QPen draftPen(QColor("#1768b3"), 1.5, Qt::DashLine); draftPen.setCosmetic(true);
         painter->setPen(draftPen); painter->setBrush(shapeBrush());
-        // first: 用紙中心基準の実寸座標（mm）。
-        const QPointF first = m_draftPoints.first();
+        // points: 作図ツールが保持するローカルプレビューの頂点（実寸mm）。
+        const auto &points = m_drawingTool->points();
         if (m_activeTool == DrawingTool::Polygon) {
             painter->setBrush(Qt::NoBrush);
-            painter->drawPolyline(m_draftPoints);
-            if (m_draftHover) painter->drawLine(m_draftPoints.last(), *m_draftHover);
-        } else if (m_draftHover) {
-            // second: 用紙中心基準の実寸座標（mm）。
-            const QPointF second = m_activeTool == DrawingTool::Line && m_drawShift
-                ? constrainedLinePoint(first, *m_draftHover) : *m_draftHover;
-            if (m_activeTool == DrawingTool::Line) painter->drawLine(first, second);
-            else if (m_activeTool == DrawingTool::Rectangle) painter->drawRect(QRectF(first, second).normalized());
-            else if (m_activeTool == DrawingTool::Circle) {
-                // radius: 中心とカーソルの間から求める円の半径（実寸mm）。
-                const double radius = QLineF(first, second).length();
-                painter->drawEllipse(first, radius, radius);
-            }
+            painter->drawPolyline(points);
+            // hover: カーソルが指定している現在の頂点候補（実寸mm）。
+            if (const auto hover = m_drawingTool->hover()) painter->drawLine(points.last(), *hover);
+        } else if (const auto geometry = m_drawingTool->preview(m_drawShift)) {
+            // line/rectangle/circle: 作図ツールが計算した二点プレビュー（実寸mm）。
+            if (const auto *line = std::get_if<QLineF>(&*geometry)) painter->drawLine(*line);
+            else if (const auto *rectangle = std::get_if<QRectF>(&*geometry)) painter->drawRect(*rectangle);
+            else if (const auto *circle = std::get_if<CircleGeometry>(&*geometry))
+                painter->drawEllipse(circle->centerMm, circle->radiusMm, circle->radiusMm);
         }
         painter->setBrush(QColor("#1768b3"));
         // marker: マーカーを一定の画面サイズに保つための実寸mm半径。
         const double marker = 3.0 / std::abs(transform().m11());
         // point: 用紙中心基準の実寸座標（mm）。
-        for (const QPointF point : m_draftPoints) painter->drawEllipse(point, marker, marker);
+        for (const QPointF point : points) painter->drawEllipse(point, marker, marker);
     }
     painter->restore();
 }

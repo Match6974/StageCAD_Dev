@@ -935,6 +935,66 @@ private slots:
         QCOMPARE(view.shapeId(lineItem), line); QCOMPARE(document->shape(line)->positionMm, QPointF(5.25,10.125));
         QCOMPARE(document->shapes().size(), 1);
     }
+    /// @brief 外部文書の複数変更が一括通知され、個別通知前にシーンへ反映されることを検証する。
+    void batchSceneSyncPreservesOrderAndItemIdentity()
+    {
+        // document: ビューより先に生成し、ビューの外側で所有する文書。
+        DrawingDocument document;
+        // first/second: ビューの生成前からある、描画順の異なる図形。
+        const auto first = document.addShape(QRectF(-20, -10, 10, 10));
+        const auto second = document.addShape(QLineF(0, 0, 10, 10));
+        // settings: 作業領域の倍率設定。
+        DrawingSettings settings;
+        // view: 外部文書の既存図形を生成時に投影するビュー。
+        DrawingView view(&settings, nullptr, &document);
+        QCOMPARE(view.shapeItems().size(), 2);
+        QCOMPARE(view.shapeId(view.shapeItems().first()), first);
+        QCOMPARE(view.shapeId(view.shapeItems().last()), second);
+        // before: 編集で再生成しない表示アイテムの順序と参照。
+        const auto before = view.shapeItems();
+        // batches: 一操作あたりの一括通知を数える監視。
+        QSignalSpy batches(&document, &DrawingDocument::shapesCommitted);
+        // delta: 二つの図形に適用する実寸mmの移動量。
+        const QPointF delta(50, 10);
+        connect(&document, &DrawingDocument::shapeChanged, &view, [&](const QUuid &) {
+            QCOMPARE(view.shapeItems(), before);
+            QCOMPARE(view.shapeItems().first()->pos(), delta);
+            QCOMPARE(view.shapeItems().last()->pos(), delta);
+        });
+        QVERIFY(document.translateShapes({second, first}, delta));
+        QCOMPARE(batches.count(), 1);
+        QCOMPARE(batches.first().at(0).value<QList<QUuid>>().size(), 2);
+    }
+
+    /// @brief 文字の空白部分を候補に含めながら、重なった手前の図形を優先することを検証する。
+    void hitTestKeepsTextWhitespaceAndStacking()
+    {
+        // settings/view: 画面クリックを実寸座標へ変換するためのビュー。
+        DrawingSettings settings;
+        DrawingView view(&settings);
+        view.resize(900, 800);
+        view.show();
+        // text: 字形より横に広い行ボックスを持つ文字。
+        TextGeometry text;
+        text.text = QStringLiteral("A ");
+        text.fontFamily = QStringLiteral("fixture");
+        text.pointSizePt = 72;
+        text.unitPath.addRect(QRectF(0, 0, 0.25, 1));
+        text.unitBounds = QRectF(0, 0, 2, 1);
+        // textId: 字形以外の行ボックスも選択可能な図形。
+        const auto textId = view.document()->addShape(text);
+        QVERIFY(!textId.isNull());
+        // pixel: 字形の右、行ボックス内の空白部分。
+        const QPoint pixel = view.mapFromScene({30, 10});
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, pixel);
+        QCOMPARE(view.selectionModel()->selectedIds(), QList<QUuid>{textId});
+        // rect: 同じ位置で文字より手前に描かれる四角形。
+        const auto rect = view.document()->addShape(QRectF(25, 5, 10, 10));
+        QVERIFY(!rect.isNull());
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, pixel);
+        QCOMPARE(view.selectionModel()->selectedIds(), QList<QUuid>{rect});
+    }
+
     /// @brief 単独選択、Shift追加・解除、空白クリック、重なり、編集禁止時の挙動を検証する。
     void clickAndShiftSelection() {
         // settings: 作業領域の縮尺・用紙設定。参照先は呼び出し側が管理する。

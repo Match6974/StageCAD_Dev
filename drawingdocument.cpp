@@ -105,6 +105,10 @@ private:
         DrawingDocument::ObjectMap pending;
         // removed: この方向で削除されるUUID。
         QSet<QUuid> removed;
+        // upserted: 追加・更新をまとめて表示側へ通知するUUID。
+        QList<QUuid> upserted;
+        // removedIds: 削除をまとめて表示側へ通知するUUID。
+        QList<QUuid> removedIds;
         // inserted: この方向で追加される描画位置とUUID。
         std::vector<std::pair<std::size_t, QUuid>> inserted;
         // change: UndoとRedoで対称に扱う前後値。
@@ -114,11 +118,13 @@ private:
             const auto &source = forward ? change.before : change.after;
             if (value) {
                 pending.emplace(value->id(), restoreObject(*value));
+                upserted.append(value->id());
                 if (!source) {
                     inserted.emplace_back(change.index, value->id());
                 }
             } else {
                 removed.insert(source->id());
+                removedIds.append(source->id());
             }
         }
 
@@ -169,6 +175,7 @@ private:
         if (order) {
             m_document->m_drawOrder.swap(*order);
         }
+        emit m_document->shapesCommitted(upserted, removedIds);
         // change: モデル全体の確定後に種類別通知を出す差分。
         for (const auto &change : m_changes) {
             // value: 復元後の値。source: 復元前の値。
@@ -369,6 +376,7 @@ bool DrawingDocument::setLayerScale(const QUuid &id,double denominator,bool scal
     }
     m_textScaleFactors.insert(id, cumulative);
     for (auto &data : m_layers) if (data.id == id) data.scaleDenominator=denominator; // 対象レイヤーの縮尺だけを更新する。
+    if (!changed.isEmpty()) emit shapesCommitted(changed, {});
     emit layersChanged();
     for (const auto &changedId : changed) emit shapeChanged(changedId); // 情報パレットにも新しいpt値を反映する。
     return true;
