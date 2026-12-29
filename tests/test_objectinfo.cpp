@@ -3,6 +3,7 @@
  * @brief 選択図形の情報表示・更新・ロケール・参照先の寿命を検証する。
  */
 #include "objectinfopanel.h"
+#include "objectproperties.h"
 #include "texteditdialog.h"
 #include <QPlainTextEdit>
 #include <QComboBox>
@@ -61,6 +62,39 @@ class ObjectInfoTests : public QObject {
 private slots:
     /// @brief 表示文字列の比較に使う小数点形式を統一する。
     void init() { QLocale::setDefault(QLocale::c()); }
+    /// @brief ウィジェットを介さない型付き編集が、精度と1操作1履歴を保つことを検証する。
+    void typedPropertiesKeepExactValuesAndHistory()
+    {
+        // document: プロパティ編集の確定先。
+        DrawingDocument document;
+        // start: 入力欄の6桁丸めより細かい始点（実寸mm）。
+        const QPointF start(0.123456789, -0.234567891);
+        // id: 一回の確定操作で編集する直線。
+        const QUuid id = document.addShape(QLineF(start, start + QPointF(10, 0)));
+        QVERIFY(!id.isNull());
+        // before: 取得した読み取り値と編集前のスナップショット。
+        const auto before = *document.shape(id);
+        // fields: 型付きIDと丸め前の値。
+        const auto fields = PropertyProvider::values(before, {});
+        QCOMPARE(fields.size(), 6);
+        QCOMPARE(fields.first().id, PropertyId::StartX);
+        QCOMPARE(fields.first().value, start.x());
+
+        // changed: 文書が発行した確定通知。
+        QSignalSpy changed(&document, &DrawingDocument::shapeChanged);
+        QCOMPARE(PropertyEditor::apply(document, before, PropertyId::Length, 0, {}),
+                 PropertyEditResult::InvalidLength);
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(PropertyEditor::apply(document, before, PropertyId::Length, 20, {}),
+                 PropertyEditResult::Applied);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(std::get<QLineF>(document.shape(id)->geometryMm), QLineF(start, start + QPointF(20, 0)));
+        QVERIFY(document.undo());
+        QCOMPARE(std::get<QLineF>(document.shape(id)->geometryMm), QLineF(start, start + QPointF(10, 0)));
+        QVERIFY(document.redo());
+        QCOMPARE(std::get<QLineF>(document.shape(id)->geometryMm), QLineF(start, start + QPointF(20, 0)));
+    }
+
     /// @brief 単位変更の通知とpt値の不変、フォーカス中の案内文非表示を検証する。
     void textUnitPreferenceAndInputHint() {
         TextEditDialog dialog({},24,QStringLiteral("Sans Serif")); // 空文字から入力する下書き。

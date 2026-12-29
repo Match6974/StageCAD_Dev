@@ -42,6 +42,8 @@ set(STAGECAD_SOURCES
     rectangleanchorselector.h
     rectangleanchorselector.cpp
     objectinfopanel.h
+    objectproperties.cpp
+    objectproperties.h
     objectinfopanel.cpp
     shapeselectionmodel.h
     shapeselectionmodel.cpp
@@ -164,7 +166,7 @@ if(BUILD_TESTING)
 
     # 情報表示はPDFに依存せず、図形と選択モデルの読み取りだけで検証する。
     qt_add_executable(stagecad_objectinfo_tests tests/test_objectinfo.cpp textalignmenteditor.cpp textalignmenteditor.h texteditdialog.cpp texteditdialog.h textlayout.cpp textlayout.h
-        objectinfopanel.cpp objectinfopanel.h rectangleanchorselector.cpp rectangleanchorselector.h
+        objectproperties.cpp objectproperties.h objectinfopanel.cpp objectinfopanel.h rectangleanchorselector.cpp rectangleanchorselector.h
         shapeselectionmodel.cpp shapeselectionmodel.h
         ${STAGECAD_GEOMETRY_SOURCES} drawingdocument.cpp drawingdocument.h)
     target_include_directories(stagecad_objectinfo_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

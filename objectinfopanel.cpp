@@ -7,7 +7,7 @@
 #include "shapeselectionmodel.h"
 #include "rectangleanchorselector.h"
 #include "textalignmenteditor.h"
-#include "textlayout.h"
+#include "objectproperties.h"
 #include <QHBoxLayout>
 #include <QPushButton>
 #include <QCheckBox>
@@ -29,16 +29,28 @@
 namespace {
 // DisplayPrecision: 既存の座標入力と揃える表示桁数。末尾の0は表示時に省く。
 constexpr int DisplayPrecision = 6;
-// Pi: 直線の角度表示・編集でラジアンと度を換算する円周率。
-constexpr double Pi = 3.14159265358979323846;
-/// @brief +X基準・反時計回りの直線角度を0〜360度で返す。
-/// @param line 配置に依存しない方向を持つ実寸線分。
-double lineAngle(const QLineF &line)
-{
-    // angle: atan2で求めた、正規化前の角度（度）。
-    const double angle = std::atan2(line.dy(), line.dx()) * 180 / Pi;
-    return angle < 0 ? angle + 360 : angle;
-}
+// kPropertyKeys: 既存ウィジェットの識別名と、編集要求の型付きIDの対応。
+const QHash<QString, PropertyId> kPropertyKeys{
+    {"startX", PropertyId::StartX},
+    {"startY", PropertyId::StartY},
+    {"endX", PropertyId::EndX},
+    {"endY", PropertyId::EndY},
+    {"length", PropertyId::Length},
+    {"angle", PropertyId::Angle},
+    {"originX", PropertyId::OriginX},
+    {"originY", PropertyId::OriginY},
+    {"width", PropertyId::Width},
+    {"height", PropertyId::Height},
+    {"rectangleAngle", PropertyId::RectangleAngle},
+    {"centerX", PropertyId::CenterX},
+    {"centerY", PropertyId::CenterY},
+    {"radius", PropertyId::Radius},
+    {"diameter", PropertyId::Diameter},
+    {"arcStart", PropertyId::ArcStart},
+    {"arcSweep", PropertyId::ArcSweep},
+    {"vertexX", PropertyId::VertexX},
+    {"vertexY", PropertyId::VertexY},
+};
 /// @brief ロケールに合わせて数値を表示し、不要な小数部と負のゼロを除く。
 /// @param value 表示する実寸値または角度。モデルの値自体は丸めない。
 QString number(double value)
@@ -116,8 +128,7 @@ ObjectInfoPanel::ObjectInfoPanel(DrawingDocument *document, ShapeSelectionModel 
         // data: 最新の単独選択をコピーした更新候補。
         auto data = m_selection ? m_selection->singleShape() : std::nullopt;
         if (!isEnabled() || !data || data->id != m_editId || data->kind() != ShapeKind::Polygon) { refresh(); return; }
-        data->polygonClosed = closed;
-        if (!m_document->updateShape(*data)) { refresh(); m_error->setText(tr("3点以上の有効な面が必要なため閉じられません。")); }
+        if (!m_document || !PropertyEditor::setPolygonClosed(*m_document, *data, closed)) { refresh(); m_error->setText(tr("3点以上の有効な面が必要なため閉じられません。")); }
     });
     m_textAlignment=new TextAlignmentEditor(m_shapeGroup); m_textAlignment->setObjectName("textObjectAlignment");
     m_form->addRow(tr("基準点（Alignment Point）"),m_textAlignment);
@@ -125,11 +136,11 @@ ObjectInfoPanel::ObjectInfoPanel(DrawingDocument *document, ShapeSelectionModel 
     connect(m_textAlignment,&TextAlignmentEditor::alignmentChanged,this,[this] {
         auto data=m_selection ? m_selection->singleShape() : std::nullopt; // 編集時点で選択中の値コピー。
         if (!isEnabled() || !m_document || !data || data->id != m_editId || data->kind() != ShapeKind::Text) { refresh(); return; }
-        const auto &text=std::get<TextGeometry>(data->geometryMm); // 現在の設定サイズと固定する実寸点。
-        const auto geometry=makeTextGeometry(text.text,text.pointSizePt,text.anchorMm,
-            m_textAlignment->horizontalAlignment(),m_textAlignment->verticalAlignment()); // 揃えだけを変更した字形候補。
-        if (geometry) data->geometryMm=*geometry;
-        if (!geometry || !m_document->updateShape(*data)) { refresh(); m_error->setText(tr("基準点の変更後に座標範囲を超えるため適用できません。")); }
+        if (!PropertyEditor::setTextAlignment(*m_document, *data,
+                m_textAlignment->horizontalAlignment(), m_textAlignment->verticalAlignment())) {
+            refresh();
+            m_error->setText(tr("基準点の変更後に座標範囲を超えるため適用できません。"));
+        }
     });
     m_textEditButton = new QPushButton(tr("文字・サイズを編集…"),m_shapeGroup);
     m_textEditButton->setObjectName("editSelectedTextButton"); m_form->addRow(m_textEditButton);
@@ -256,75 +267,57 @@ void ObjectInfoPanel::refresh()
     }
     m_editId = single->id;
     if (previousId != m_editId) m_vertexIndex = 0;
-    // offset: 図形の形状全体に加える配置移動量（実寸mm）。
-    const QPointF offset = single->positionMm;
     switch (single->kind()) {
-    case ShapeKind::Line: {
+    case ShapeKind::Line:
         m_summary->setText(tr("直線"));
-        // line: 2端点のローカル実寸形状。配置移動量は別に加える。
-        const auto line = std::get<QLineF>(single->geometryMm);
-        m_editId = single->id;
-        // world: 配置移動量を反映した、用紙中心基準の実寸端点（mm）。
-        const QLineF world = line.translated(offset);
-        // values: 直線6項目の表示値。角度だけ度、それ以外は実寸mm。
-        const QHash<QString,double> values{{"startX",world.x1()},{"startY",world.y1()},
-            {"endX",world.x2()},{"endY",world.y2()},{"length",world.length()},{"angle",lineAngle(world)}};
-        // it: 最新の実寸値を、対応する数値入力へ反映する項目走査。
-        for (auto it = values.cbegin(); it != values.cend(); ++it)
-            showEditor(it.key(),it.key() == "angle" && number(it.value()) == number(360) ? 0 : it.value());
         break;
-    }
     case ShapeKind::Text: {
-        const auto &text=std::get<TextGeometry>(single->geometryMm); // 設定ptと固定フォント。縮尺による見た目と区別する。
+        // text: 要約と揃えコントロールに表示する現在の文字。
+        const auto &text = std::get<TextGeometry>(single->geometryMm);
         m_summary->setText(tr("文字（横書き）\n%1 / %2 pt\n%3").arg(text.fontFamily).arg(text.pointSizePt,0,'g',15).arg(text.text));
-        m_textAlignment->setAlignment(text.horizontalAlignment,text.verticalAlignment);
-        emit vertexHighlighted(text.anchorMm+offset,true); // 図面上にも現在固定するAlignment Pointを表示する。
-        showEditor("originX",text.anchorMm.x()+offset.x()); showEditor("originY",text.anchorMm.y()+offset.y());
+        m_textAlignment->setAlignment(text.horizontalAlignment, text.verticalAlignment);
+        emit vertexHighlighted(text.anchorMm + single->positionMm, true);
         break;
     }
-    case ShapeKind::Circle: {
-        // circle: 真円の中心と半径の形状データ（実寸mm）。
-        const auto circle = std::get<CircleGeometry>(single->geometryMm);
-        m_summary->setText(circle.sweepAngleDeg == 360 ? tr("円") : tr("円弧"));
-        showField("centerX", millimeters(circle.centerMm.x() + offset.x())); showEditor("centerX",circle.centerMm.x()+offset.x());
-        showField("centerY", millimeters(circle.centerMm.y() + offset.y())); showEditor("centerY",circle.centerMm.y()+offset.y());
-        showField("radius", millimeters(circle.radiusMm)); showEditor("radius",circle.radiusMm);
-        showField("diameter", millimeters(2 * circle.radiusMm)); showEditor("diameter",2*circle.radiusMm);
-        showEditor("arcStart",circle.startAngleDeg); showEditor("arcSweep",circle.sweepAngleDeg);
+    case ShapeKind::Circle:
+        m_summary->setText(std::get<CircleGeometry>(single->geometryMm).sweepAngleDeg == 360 ? tr("円") : tr("円弧"));
         break;
-    }
     case ShapeKind::Rectangle:
+        m_summary->setText(tr("四角"));
+        break;
     case ShapeKind::Polygon: {
-        // bounds: 配置移動量を反映した外接範囲（実寸mm）。minYがCAD上の下辺に対応する。
-        const QRectF bounds = single->boundsMm();
-        m_summary->setText(single->kind() == ShapeKind::Rectangle ? tr("四角") : tr("多角形"));
-        showField("originX", millimeters(bounds.left())); showField("originY", millimeters(bounds.top()));
-        showField("width", millimeters(bounds.width())); showField("height", millimeters(bounds.height()));
-        // fraction: 四角形・外接矩形で共用する9点基準（無次元）。
-        const QPointF fraction = m_anchorSelector->normalizedAnchor();
-        // reference: 回転後の四角形または多角形の外接範囲の基準点（実寸mm）。
-        const QPointF reference = single->referencePoint(fraction);
-        showField("originX",millimeters(reference.x())); showField("originY",millimeters(reference.y()));
-        showEditor("originX",reference.x()); showEditor("originY",reference.y());
-        if (single->kind() == ShapeKind::Polygon) {
-            // points: 順序を維持して個別編集する頂点列（ローカル実寸mm）。
-            const auto &points = std::get<QPolygonF>(single->geometryMm);
-            m_vertexIndex = std::clamp(m_vertexIndex,qsizetype(0),points.size()-1);
-            showField("vertices",QString::number(points.size()));
-            showEditor("width",bounds.width()); showEditor("height",bounds.height());
-            showEditor("vertexX",points[m_vertexIndex].x()+offset.x());
-            showEditor("vertexY",points[m_vertexIndex].y()+offset.y());
-            m_vertexLabel->setText(tr("頂点 %1 / %2").arg(m_vertexIndex+1).arg(points.size()));
-            m_closed->setChecked(single->polygonClosed);
-            emit vertexHighlighted(points[m_vertexIndex]+offset,true);
-        } else {
-            // rect: 回転前の辺長を保持する矩形。外接幅と混同しない。
-            const auto &rect = std::get<QRectF>(single->geometryMm);
-            showEditor("width",rect.width()); showEditor("height",rect.height());
-            showEditor("rectangleAngle",single->rectangleAngleDeg);
-        }
+        // vertices: 頂点数。選択位置の表示とハイライトに使用する。
+        const auto &vertices = std::get<QPolygonF>(single->geometryMm);
+        m_vertexIndex = std::clamp(m_vertexIndex, qsizetype(0), vertices.size() - 1);
+        m_summary->setText(tr("多角形"));
+        showField("vertices", QString::number(vertices.size()));
+        m_vertexLabel->setText(tr("頂点 %1 / %2").arg(m_vertexIndex + 1).arg(vertices.size()));
+        m_closed->setChecked(single->polygonClosed);
+        emit vertexHighlighted(vertices[m_vertexIndex] + single->positionMm, true);
         break;
     }
+    }
+    // context: 現在の専用ウィジェットで選んだ位置。
+    const PropertyContext context{m_anchorSelector->normalizedAnchor(), m_vertexIndex};
+    // property: UI表記への変換前の項目と値。
+    for (const auto &property : PropertyProvider::values(*single, context)) {
+        // key: 既存入力欄の識別名。
+        const QString key = kPropertyKeys.key(property.id);
+        if (property.id == PropertyId::CenterX || property.id == PropertyId::CenterY
+            || property.id == PropertyId::Radius || property.id == PropertyId::Diameter
+            || ((isRectangle || isPolygon)
+                && (property.id == PropertyId::OriginX || property.id == PropertyId::OriginY
+                    || property.id == PropertyId::Width || property.id == PropertyId::Height))) {
+            // labelValue: 回転した四角形の読み取りラベルだけは外接寸法（実寸mm）を保持する。
+            double labelValue = property.value;
+            if (isRectangle && (property.id == PropertyId::Width || property.id == PropertyId::Height)) {
+                // bounds: 回転を反映した実寸外接範囲。
+                const QRectF bounds = single->boundsMm();
+                labelValue = property.id == PropertyId::Width ? bounds.width() : bounds.height();
+            }
+            showField(key, millimeters(labelValue));
+        }
+        showEditor(key, property.id == PropertyId::Angle && number(property.value) == number(360) ? 0 : property.value);
     }
 }
 
@@ -426,94 +419,24 @@ void ObjectInfoPanel::commitField(const QString &key)
     if (!valid || !std::isfinite(value) || !edit->hasAcceptableInput()) {
         m_error->setText(tr("入力値が範囲外、または数値として不正です。小数点以下6桁までで指定してください。")); return;
     }
-    if (single->kind() != ShapeKind::Line) {
-        // next: 未編集属性・精度・UUIDを保つ更新候補。失敗時は文書に渡さない。
-        ShapeData next = *single;
-        // fraction: 寸法・回転の前後で実寸座標を保持する選択基準。
-        const QPointF fraction = m_anchorSelector->normalizedAnchor();
-        // fixed: 寸法・角度変更前の基準点（実寸mm）。
-        const QPointF fixed = next.referencePoint(fraction);
-        if (key == "originX" || key == "originY") {
-            next.positionMm += key == "originX" ? QPointF(value-fixed.x(),0) : QPointF(0,value-fixed.y());
-        } else if (next.kind() == ShapeKind::Rectangle) {
-            // rect: 辺長だけを編集する矩形候補。回転と配置は別に維持する。
-            auto &rect = std::get<QRectF>(next.geometryMm);
-            if (key == "width" && value > 0) rect.setWidth(value);
-            else if (key == "height" && value > 0) rect.setHeight(value);
-            else if (key == "rectangleAngle") {
-                next.rectangleAngleDeg = std::fmod(value,360); if (next.rectangleAngleDeg < 0) next.rectangleAngleDeg += 360;
-            } else { m_error->setText(tr("寸法は0より大きい値が必要です。")); return; }
-            next.positionMm += fixed-next.referencePoint(fraction);
-        } else if (next.kind() == ShapeKind::Circle) {
-            // circle: 中心・寸法・開始角・円弧角を個別に編集する候補。
-            auto &circle = std::get<CircleGeometry>(next.geometryMm);
-            if (key == "centerX") circle.centerMm.setX(value-next.positionMm.x());
-            else if (key == "centerY") circle.centerMm.setY(value-next.positionMm.y());
-            else if ((key == "radius" || key == "diameter") && value > 0) circle.radiusMm = key == "diameter" ? value/2 : value;
-            else if (key == "arcStart") { circle.startAngleDeg = std::fmod(value,360); if (circle.startAngleDeg < 0) circle.startAngleDeg += 360; }
-            else if (key == "arcSweep" && value > 0 && value <= 360) circle.sweepAngleDeg = value;
-            else { m_error->setText(tr("寸法は正の値、円弧角は0より大きく360°以下で指定してください。")); return; }
-        } else if (next.kind() == ShapeKind::Polygon) {
-            // points: 個別頂点または外接範囲の拡縮に使うローカル実寸頂点列。
-            auto &points = std::get<QPolygonF>(next.geometryMm);
-            if (key == "vertexX" && m_vertexIndex < points.size()) points[m_vertexIndex].setX(value-next.positionMm.x());
-            else if (key == "vertexY" && m_vertexIndex < points.size()) points[m_vertexIndex].setY(value-next.positionMm.y());
-            else if ((key == "width" || key == "height") && value > 0) {
-                // bounds: 拡縮前の実寸外接範囲。
-                const QRectF bounds = next.boundsMm();
-                // extent: 縦または横だけの倍率を計算する元の辺長（実寸mm）。
-                const double extent = key == "width" ? bounds.width() : bounds.height();
-                if (extent <= 0) { m_error->setText(tr("元の寸法が0の方向には拡縮できません。頂点座標を編集してください。")); return; }
-                // point: 選択基準点の周りで拡縮する各頂点（ローカル実寸mm）。
-                for (auto &point : points) {
-                    if (key == "width") point.setX((point.x()+next.positionMm.x()-fixed.x())*(value/extent)+fixed.x()-next.positionMm.x());
-                    else point.setY((point.y()+next.positionMm.y()-fixed.y())*(value/extent)+fixed.y()-next.positionMm.y());
-                }
-            } else { m_error->setText(tr("寸法は0より大きい値が必要です。")); return; }
-        }
-        else { m_error->setText(tr("この文字項目は編集できません。")); return; }
-        // 配置をローカル座標へ統合し、移動済み図形でも有効な実寸範囲全体を編集できるようにする。
-        if (auto *rect = std::get_if<QRectF>(&next.geometryMm)) *rect = rect->translated(next.positionMm);
-        else if (auto *circle = std::get_if<CircleGeometry>(&next.geometryMm)) circle->centerMm += next.positionMm;
-        else if (auto *text=std::get_if<TextGeometry>(&next.geometryMm)) text->anchorMm += next.positionMm;
-        else std::get<QPolygonF>(next.geometryMm).translate(next.positionMm);
-        next.positionMm = {};
-        if (!m_document->updateShape(next)) {
-            m_error->setText(tr("変更後の形状が無効、または座標範囲（±10000000mm）を超えるため適用できません。")); return;
-        }
-        refresh(); return;
+    // result: 文書への確定結果。既存のエラー表記はパネルで選ぶ。
+    const auto result = PropertyEditor::apply(*m_document, *single, kPropertyKeys.value(key, PropertyId::Unknown),
+        value, {m_anchorSelector->normalizedAnchor(), m_vertexIndex});
+    switch (result) {
+    case PropertyEditResult::Applied: refresh(); return;
+    case PropertyEditResult::Unsupported:
+        if (single->kind() != ShapeKind::Line) m_error->setText(tr("この文字項目は編集できません。"));
+        return;
+    case PropertyEditResult::InvalidDimension: m_error->setText(tr("寸法は0より大きい値が必要です。")); return;
+    case PropertyEditResult::InvalidArc: m_error->setText(tr("寸法は正の値、円弧角は0より大きく360°以下で指定してください。")); return;
+    case PropertyEditResult::ZeroExtent: m_error->setText(tr("元の寸法が0の方向には拡縮できません。頂点座標を編集してください。")); return;
+    case PropertyEditResult::InvalidLength: m_error->setText(tr("長さは0より大きい値を指定してください。")); return;
+    case PropertyEditResult::InvalidShape:
+        m_error->setText(single->kind() == ShapeKind::Line
+            ? tr("長さが0になる変更、または座標が±10000000mmを超える変更は適用できません。")
+            : tr("変更後の形状が無効、または座標範囲（±10000000mm）を超えるため適用できません。"));
+        return;
     }
-    // line: 現在の確定済み形状を実寸の端点へ変換した更新候補。
-    QLineF line = std::get<QLineF>(single->geometryMm).translated(single->positionMm);
-    // first: 座標編集では対象成分だけを更新し、長さ・角度編集では固定する始点（実寸mm）。
-    QPointF first = line.p1();
-    // second: 更新候補の終点（実寸mm）。未編集成分には丸めた表示値を使わない。
-    QPointF second = line.p2();
-    if (key == "startX") first.setX(value);
-    else if (key == "startY") first.setY(value);
-    else if (key == "endX") second.setX(value);
-    else if (key == "endY") second.setY(value);
-    else if (key == "length") {
-        if (value <= 0) { m_error->setText(tr("長さは0より大きい値を指定してください。")); return; }
-        // 先に単位方向へ変換し、極端に短い元の線でも倍率の計算をオーバーフローさせない。
-        second = first + ((second - first) / line.length()) * value;
-    } else if (key == "angle") {
-        // degrees: 大きい角度入力でも三角関数の精度を保つ、正規化した角度（度）。
-        double degrees = std::fmod(value,360); if (degrees < 0) degrees += 360;
-        // direction: 端点更新に使う単位方向。軸方向では微小な計算ずれを残さない。
-        QPointF direction;
-        if (degrees == 0) direction = {1,0};
-        else if (degrees == 90) direction = {0,1};
-        else if (degrees == 180) direction = {-1,0};
-        else if (degrees == 270) direction = {0,-1};
-        else direction = {std::cos(degrees*Pi/180),std::sin(degrees*Pi/180)};
-        second = first + direction * line.length();
-    } else return;
-    line.setP1(first); line.setP2(second);
-    if (!m_document->setLineEndpoints(single->id,line)) {
-        m_error->setText(tr("長さが0になる変更、または座標が±10000000mmを超える変更は適用できません。")); return;
-    }
-    refresh();
 }
 
 /// @brief 選択頂点を巡回し、頂点数・実寸範囲を検証してから編集を確定する。
@@ -524,29 +447,26 @@ void ObjectInfoPanel::editVertex(const QString &action)
     // data: 最新の単独選択のコピー。別図形への古いボタン操作を拒否する。
     auto data = m_selection->singleShape();
     if (!data || data->id != m_editId || data->kind() != ShapeKind::Polygon) return;
-    // points: 順序を保って変更する候補のローカル実寸頂点列。
-    auto &points = std::get<QPolygonF>(data->geometryMm);
-    // previous: 不正な更新を拒否した場合に戻す元の頂点番号。
-    const qsizetype previous = m_vertexIndex;
-    m_vertexIndex = std::clamp(m_vertexIndex,qsizetype(0),points.size()-1);
-    if (action == "back") m_vertexIndex = (m_vertexIndex+1)%points.size();
-    else if (action == "next") m_vertexIndex = (m_vertexIndex+points.size()-1)%points.size();
-    else if (action == "add") {
-        // insert: 開いた終点では前の辺、それ以外では選択頂点の次の辺へ挿入する番号。
-        const qsizetype insert = !data->polygonClosed && m_vertexIndex == points.size()-1 ? m_vertexIndex : m_vertexIndex+1;
-        // first: 挿入する辺の始点の番号。
-        const qsizetype first = insert-1;
-        // middle: 既存の辺の中点（ローカル実寸mm）。
-        const QPointF middle = (points[first]+points[insert%points.size()])/2;
-        points.insert(insert,middle); m_vertexIndex = insert;
-    } else if (action == "remove") {
-        if (points.size() <= (data->polygonClosed ? 3 : 2)) { m_error->setText(tr("閉じた多角形は3点、開いた形状は2点以上必要です。")); return; }
-        points.removeAt(m_vertexIndex); m_vertexIndex = std::min(m_vertexIndex,points.size()-1);
-    } else if (action == "reverse") {
-        std::reverse(points.begin(),points.end()); m_vertexIndex = points.size()-1-m_vertexIndex;
+    // count: 巡回と選択位置の検証に使う頂点数。
+    const auto count = std::get<QPolygonF>(data->geometryMm).size();
+    m_vertexIndex = std::clamp(m_vertexIndex, qsizetype(0), count - 1);
+    if (action == "back" || action == "next" || action == "current") {
+        if (action == "back") m_vertexIndex = (m_vertexIndex + 1) % count;
+        if (action == "next") m_vertexIndex = (m_vertexIndex + count - 1) % count;
+        refresh();
+        return;
     }
-    if (action == "back" || action == "next" || action == "current") { refresh(); return; }
-    if (!m_document->updateShape(*data)) {
-        m_vertexIndex = previous; refresh(); m_error->setText(tr("有効な頂点・形状を保てないため適用できません。"));
+    // vertexEdit: ボタンが要求した頂点変更。
+    const auto vertexEdit = action == "add" ? VertexEdit::Insert
+        : action == "remove" ? VertexEdit::Remove : VertexEdit::Reverse;
+    // result: 全形状を検証した文書の更新結果。
+    const auto result = PropertyEditor::editVertex(*m_document, *data, vertexEdit, m_vertexIndex);
+    if (result == PropertyEditResult::InvalidDimension) {
+        m_error->setText(tr("閉じた多角形は3点、開いた形状は2点以上必要です。"));
+        return;
+    }
+    if (result != PropertyEditResult::Applied) {
+        refresh();
+        m_error->setText(tr("有効な頂点・形状を保てないため適用できません。"));
     }
 }
