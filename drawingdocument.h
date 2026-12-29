@@ -160,18 +160,20 @@ private:
     /// @brief 既存履歴に渡す検証済みの図形差分。追加・削除では片側だけを保持する。
     struct ShapeChange
     {
-        std::optional<ShapeData> before; // 変更前の状態。
-        std::optional<ShapeData> after; // 変更後の状態。
+        std::unique_ptr<const CadObject> before; // 変更前の独立した複製。
+        std::unique_ptr<const CadObject> after; // 変更後の独立した複製。
         std::size_t index = 0; // 追加・削除時の描画位置。属性編集時は使用しない。
     };
     /// @brief 指定した図形だけの差分を一つの履歴操作として確定する。
     /// @param changes 検証済みの前後状態。UUIDは重複しない。
     /// @param text 操作を識別する日本語名。
-    bool commit(QList<ShapeChange> changes, const QString &text);
-    /// @brief 移動の全候補を生成・検証する。無効な対象があればnulloptを返す。
+    bool commit(std::vector<ShapeChange> changes, const QString &text);
+    /// @brief 移動候補を全件検証する。無効な対象があればfalseを返す。
     /// @param ids 対象図形UUID。重複は一つにまとめる。
     /// @param delta 移動開始位置から加える実寸mmの量。
-    std::optional<QList<ShapeChange>> translationChanges(const QList<QUuid> &ids, QPointF delta) const;
+    /// @param changes 検証した差分の出力先。プレビューではnullptrを指定する。
+    bool prepareTranslation(const QList<QUuid> &ids, QPointF delta,
+                            std::vector<ShapeChange> *changes) const;
     // m_history: 文書が所有する差分コマンドの履歴。外部には直接公開しない。
     QUndoStack *m_history;
 

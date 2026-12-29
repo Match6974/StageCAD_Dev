@@ -6,6 +6,7 @@
 #include "drawingdocument.h"
 #include "cadobject.h"
 #include "drawingsettings.h"
+#include "textobject.h"
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QHash>
@@ -15,6 +16,9 @@
 #include <cmath>
 
 namespace {
+// kDocumentUndoLimit: 通常の文書履歴が保持する最大操作数。
+constexpr int kDocumentUndoLimit = 100;
+
 /// @brief 微小な有効変更を失わないよう、実寸点を成分ごとに厳密比較する。
 /// @param a 比較する第1の実寸点（mm）。
 /// @param b 比較する第2の実寸点（mm）。
@@ -68,7 +72,7 @@ public:
     /// @param document 復元先の文書。履歴より長く存在する。
     /// @param changes 変更された図形の前後値と描画位置。
     /// @param text 操作の表示名。
-    DocumentEditCommand(DrawingDocument *document, QList<DrawingDocument::ShapeChange> changes,
+    DocumentEditCommand(DrawingDocument *document, std::vector<DrawingDocument::ShapeChange> changes,
                         const QString &text)
         : QUndoCommand(text), m_document(document), m_changes(std::move(changes)),
           m_textScaleFactorsAtCapture(document->m_textScaleFactors)
@@ -79,14 +83,18 @@ public:
     /// @brief 検証済みの変更後の値・UUID・描画順を再現する。
     void redo() override { apply(true); }
 private:
-    /// @brief 履歴確定後に行った縮尺変更を、復元する文字の設定ptにも反映する。
-    /// @param snapshot コマンドが保持する確定時の値。元のスナップショットは書き換えない。
-    ShapeData restoredShape(const ShapeData &snapshot) const {
-        ShapeData restored=snapshot; // 現在の縮尺操作だけを重ねた復元候補。
-        if (auto *text=std::get_if<TextGeometry>(&restored.geometryMm)) {
-            const double current=m_document->m_textScaleFactors.value(snapshot.layerId,1); // 現在の累積サイズ換算。
-            const double captured=m_textScaleFactorsAtCapture.value(snapshot.layerId,1); // コマンド確定時の累積換算。
-            text->pointSizePt *= current/captured;
+    /// @brief 履歴の図形を複製し、記録後の縮尺操作を文字サイズに反映する。
+    /// @param snapshot 履歴が所有する読み取り専用の図形。
+    std::unique_ptr<CadObject> restoreObject(const CadObject &snapshot) const
+    {
+        // restored: 文書が所有できる独立した復元候補。
+        auto restored = snapshot.clone();
+        // text: 文字の履歴には現在までの縮尺換算を適用する。
+        if (auto *text = dynamic_cast<TextObject *>(restored.get())) {
+            // current: 現在の累積サイズ換算。captured: 履歴確定時の累積サイズ換算。
+            const double current = m_document->m_textScaleFactors.value(snapshot.layerId(), 1);
+            const double captured = m_textScaleFactorsAtCapture.value(snapshot.layerId(), 1);
+            text->scalePointSize(current / captured);
         }
         return restored;
     }
@@ -105,12 +113,12 @@ private:
             const auto &value = forward ? change.after : change.before;
             const auto &source = forward ? change.before : change.after;
             if (value) {
-                pending.emplace(value->id, makeCadObject(restoredShape(*value)));
+                pending.emplace(value->id(), restoreObject(*value));
                 if (!source) {
-                    inserted.emplace_back(change.index, value->id);
+                    inserted.emplace_back(change.index, value->id());
                 }
             } else {
-                removed.insert(source->id);
+                removed.insert(source->id());
             }
         }
 
@@ -165,15 +173,15 @@ private:
         for (const auto &change : m_changes) {
             // value: 復元後の値。source: 復元前の値。
             const auto &value = forward ? change.after : change.before, &source = forward ? change.before : change.after;
-            if (!value) emit m_document->shapeRemoved(source->id);
-            else if (!source) emit m_document->shapeAdded(value->id);
-            else emit m_document->shapeChanged(value->id);
+            if (!value) emit m_document->shapeRemoved(source->id());
+            else if (!source) emit m_document->shapeAdded(value->id());
+            else emit m_document->shapeChanged(value->id());
         }
     }
     // m_document: このコマンドを所有する文書。コマンド破棄後まで生存する。
     DrawingDocument *m_document;
     // m_changes: 変更図形だけの前後値と描画位置。
-    QList<DrawingDocument::ShapeChange> m_changes;
+    std::vector<DrawingDocument::ShapeChange> m_changes;
     // m_textScaleFactorsAtCapture: 履歴確定時のレイヤー別累積サイズ換算。縮尺操作自体は履歴に追加しない。
     QHash<QUuid,double> m_textScaleFactorsAtCapture;
 };
@@ -341,11 +349,9 @@ bool DrawingDocument::setLayerScale(const QUuid &id,double denominator,bool scal
         if (object->layerId() != id || object->kind() != ShapeKind::Text) {
             continue;
         }
-        // data: 倍率を適用する文字の独立した候補。
-        auto data = object->snapshot();
-        std::get<TextGeometry>(data.geometryMm).pointSizePt *= ratio;
-        // candidate: 字形キャッシュを維持したまま縮尺込みの配置を検証する。
-        auto candidate = makeCadObject(data);
+        // candidate: 字形キャッシュを維持したまま縮尺を検証する独立複製。
+        auto candidate = object->clone();
+        static_cast<TextObject &>(*candidate).scalePointSize(ratio);
         if (!candidate->isValid(denominator)) {
             return false;
         }
@@ -406,6 +412,7 @@ LayerVisibility DrawingDocument::effectiveLayerVisibility(const QUuid &id) const
 DrawingDocument::DrawingDocument(QObject *parent) : QObject(parent),m_history(new QUndoStack(this))
 {
     m_layers.append({QUuid::createUuid(),tr("レイヤー1"),LayerVisibility::Visible}); m_activeLayerId = m_layers.first().id;
+    m_history->setUndoLimit(kDocumentUndoLimit);
     connect(m_history,&QUndoStack::indexChanged,this,&DrawingDocument::historyChanged);
 }
 /// @brief コマンドが文書メンバーより先に破棄されるようにする。
@@ -429,12 +436,12 @@ bool DrawingDocument::redo() {
     emit historyAboutToRestore(); m_history->redo(); return true;
 }
 /// @copydoc DrawingDocument::commit
-bool DrawingDocument::commit(QList<ShapeChange> changes, const QString &text)
+bool DrawingDocument::commit(std::vector<ShapeChange> changes, const QString &text)
 {
     if (m_mutating) {
         return false;
     }
-    if (changes.isEmpty()) {
+    if (changes.empty()) {
         return true;
     }
     // command: 履歴へ所有権を移す差分コマンド。
@@ -482,21 +489,22 @@ QUuid DrawingDocument::addShape(ShapeGeometry geometryMm)
     // data: 検証・追加・表示同期に使う図形データ。
     ShapeData data{QUuid::createUuid(), std::move(geometryMm), {}}; data.layerId = m_activeLayerId;
     if (findObject(data.id) || !validShape(data)) return {};
-    if (!commit({{std::nullopt, data, m_drawOrder.size()}}, tr("図形を作成"))) return {};
+    // changes: 新規図形の独立状態と末尾の描画位置。
+    std::vector<ShapeChange> changes;
+    changes.push_back({nullptr, makeCadObject(data), m_drawOrder.size()});
+    if (!commit(std::move(changes), tr("図形を作成"))) return {};
     return data.id;
 }
 
-/// @copydoc DrawingDocument::translationChanges
-std::optional<QList<DrawingDocument::ShapeChange>> DrawingDocument::translationChanges(
-    const QList<QUuid> &ids, QPointF delta) const
+/// @copydoc DrawingDocument::prepareTranslation
+bool DrawingDocument::prepareTranslation(const QList<QUuid> &ids, QPointF delta,
+                                         std::vector<ShapeChange> *changes) const
 {
     if (ids.isEmpty() || !std::isfinite(delta.x()) || !std::isfinite(delta.y())) {
-        return std::nullopt;
+        return false;
     }
     // seen: 同じUUIDへの二重移動を避ける対象集合。
     QSet<QUuid> seen;
-    // changes: 全対象を検証するまで確定しない移動差分。
-    QList<ShapeChange> changes;
     // id: 移動対象図形の識別子。
     for (const QUuid &id : ids) {
         if (seen.contains(id)) {
@@ -506,33 +514,30 @@ std::optional<QList<DrawingDocument::ShapeChange>> DrawingDocument::translationC
         // object: 移動元の確定図形。編集可否を所属レイヤーで判定する。
         const auto *object = findObject(id);
         if (!object) {
-            return std::nullopt;
+            return false;
         }
         // owner: 検証時に使う所属レイヤーと縮尺。
         const auto owner = layer(object->layerId());
         if (!owner || effectiveLayerVisibility(owner->id) != LayerVisibility::Visible) {
-            return std::nullopt;
+            return false;
         }
         // candidate: 確定図形を変更せずに移動を検証する独立複製。
         auto candidate = object->clone();
         candidate->translate(delta);
         if (!candidate->isValid(owner->scaleDenominator)) {
-            return std::nullopt;
+            return false;
         }
-        // before/after: 既存履歴が保持する実寸の前後値。
-        const auto before = object->snapshot();
-        const auto after = candidate->snapshot();
-        if (!sameShape(before, after)) {
-            changes.append({before, after});
+        if (changes && !sameShape(object->snapshot(), candidate->snapshot())) {
+            changes->push_back({object->clone(), std::move(candidate)});
         }
     }
-    return changes;
+    return true;
 }
 
 /// @copydoc DrawingDocument::canTranslateShapes
 bool DrawingDocument::canTranslateShapes(const QList<QUuid> &ids, QPointF delta) const
 {
-    return translationChanges(ids, delta).has_value();
+    return prepareTranslation(ids, delta, nullptr);
 }
 
 /// @copydoc DrawingDocument::translateShapes
@@ -542,8 +547,8 @@ bool DrawingDocument::translateShapes(const QList<QUuid> &ids, QPointF delta)
         return false;
     }
     // changes: 確定可能な移動差分。不正な対象があれば全件中止する。
-    auto changes = translationChanges(ids, delta);
-    return changes && commit(std::move(*changes), tr("図形を移動"));
+    std::vector<ShapeChange> changes;
+    return prepareTranslation(ids, delta, &changes) && commit(std::move(changes), tr("図形を移動"));
 }
 
 /// @brief 存在を全件確認して図形を削除する。重複IDは1回だけ処理する。
@@ -556,13 +561,13 @@ bool DrawingDocument::removeShapes(const QList<QUuid> &ids)
     // unique: 重複を取り除いた対象UUIDの集合。
     const QSet<QUuid> unique(ids.cbegin(), ids.cend());
     // changes: 元の描画位置を含む削除差分。
-    QList<ShapeChange> changes;
+    std::vector<ShapeChange> changes;
     // index: Undoで再挿入する元の描画位置。
     for (std::size_t index = 0; index < m_drawOrder.size(); ++index) {
         // id: 現在の図形UUID。
         const QUuid &id = m_drawOrder[index];
         if (unique.contains(id)) {
-            changes.append({m_objects.at(id)->snapshot(), std::nullopt, index});
+            changes.push_back({m_objects.at(id)->clone(), nullptr, index});
         }
     }
     return commit(std::move(changes), tr("図形を削除"));
@@ -626,5 +631,8 @@ bool DrawingDocument::updateShape(const ShapeData &candidate)
     if (sameShape(*original, next)) {
         return true;
     }
-    return commit({{*original, next}}, tr("図形を編集"));
+    // changes: 変更前と検証済みの変更後をそれぞれ独立して保持する。
+    std::vector<ShapeChange> changes;
+    changes.push_back({m_objects.at(next.id)->clone(), makeCadObject(next)});
+    return commit(std::move(changes), tr("図形を編集"));
 }

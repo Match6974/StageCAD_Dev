@@ -68,3 +68,9 @@ QRectF TextObject::boundingRect(double textModelScale) const
 {
     return glyphTransform(textModelScale).mapRect(m_geometry.unitBounds).translated(position());
 }
+
+/// @copydoc TextObject::scalePointSize
+void TextObject::scalePointSize(double ratio)
+{
+    m_geometry.pointSizePt *= ratio;
+}

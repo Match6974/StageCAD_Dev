@@ -108,6 +108,79 @@ private slots:
         QCOMPARE(removed, 4);
     }
 
+    /// @brief 図形とレイヤーで共有する履歴が最新100操作を保持することを検証する。
+    void documentHistoryKeepsLatest100Operations()
+    {
+        // document: 図形とレイヤーの操作を一つの履歴に登録する文書。
+        DrawingDocument document;
+        // line: 101操作のうち最初に作成して、履歴から外れる直線のUUID。
+        const QUuid line = document.addShape(QLineF(0, 0, 10, 0));
+        QVERIFY(!line.isNull());
+        // layer: 図形と同じ履歴上限で扱われるレイヤーのUUID。
+        const QUuid layer = document.addLayer();
+        QVERIFY(!layer.isNull());
+        // index: レイヤー追加後に直線を移動する回数。
+        for (int index = 0; index < 99; ++index) {
+            QVERIFY(document.translateShapes({line}, QPointF(1, 0)));
+        }
+        QCOMPARE(document.findObject(line)->position(), QPointF(99, 0));
+
+        // index: 最新の履歴100件を取り消す回数。
+        for (int index = 0; index < 100; ++index) {
+            QVERIFY(document.undo());
+        }
+        QVERIFY(!document.canUndo());
+        QVERIFY(!document.undo());
+        QVERIFY(!document.layer(layer));
+        QVERIFY(document.findObject(line));
+        QCOMPARE(document.findObject(line)->position(), QPointF());
+        QCOMPARE(document.drawOrder(), std::vector<QUuid>{line});
+
+        // index: 保持された操作をすべてやり直す回数。
+        for (int index = 0; index < 100; ++index) {
+            QVERIFY(document.redo());
+        }
+        QVERIFY(!document.canRedo());
+        QVERIFY(document.layer(layer));
+        QCOMPARE(document.findObject(line)->position(), QPointF(99, 0));
+        QVERIFY(document.undo());
+        QVERIFY(document.translateShapes({line}, QPointF(5, 0)));
+        QVERIFY(!document.canRedo());
+        QCOMPARE(document.findObject(line)->position(), QPointF(103, 0));
+    }
+
+    /// @brief 縮尺変更後の復元を繰り返しても履歴内の文字サイズが変化しないことを検証する。
+    void textHistoryRestoresIndependentSnapshotsAfterScaling()
+    {
+        // document: 履歴と縮尺操作を別に管理する文書。
+        DrawingDocument document;
+        // geometry: フォント環境に依存しない24ptの文字データ。
+        TextGeometry geometry;
+        geometry.text = QStringLiteral("A");
+        geometry.fontFamily = QStringLiteral("fixture");
+        geometry.pointSizePt = 24;
+        geometry.unitPath.addRect(QRectF(0, 0, 1, 1));
+        geometry.unitBounds = QRectF(0, 0, 2, 1);
+        // id: 作成から移動・復元まで維持する文字UUID。
+        const QUuid id = document.addShape(geometry);
+        QVERIFY(!id.isNull());
+        // layer: 文字の所属レイヤー。
+        const QUuid layer = document.activeLayerId();
+        QVERIFY(document.translateShapes({id}, QPointF(10, 0)));
+        QVERIFY(document.setLayerScale(layer, 2, true));
+
+        // index: 同じ前後状態を再利用する復元の回数。
+        for (int index = 0; index < 3; ++index) {
+            QVERIFY(document.undo());
+            QCOMPARE(document.findObject(id)->position(), QPointF());
+            QCOMPARE(std::get<TextGeometry>(document.shape(id)->geometryMm).pointSizePt, 12.0);
+            QVERIFY(document.redo());
+            QCOMPARE(document.findObject(id)->position(), QPointF(10, 0));
+            QCOMPARE(std::get<TextGeometry>(document.shape(id)->geometryMm).pointSizePt, 12.0);
+            QCOMPARE(document.findObject(id)->layerId(), layer);
+        }
+    }
+
     /// @brief 初期レイヤー・追加採番・名前検証・所属UUIDとレイヤー履歴を検証する。
     void layerIdentityAndHistory() {
         // document: 常に1つ以上のレイヤーを所有する文書。

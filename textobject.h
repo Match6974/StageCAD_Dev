@@ -27,6 +27,10 @@ public:
     /// @copydoc CadObject::boundingRect
     QRectF boundingRect(double textModelScale = 1) const override;
 
+    /// @brief 独立した候補の文字サイズ（pt）を倍率で換算する。字形キャッシュは維持する。
+    /// @param ratio 旧縮尺および新縮尺から算出した正の倍率。
+    void scalePointSize(double ratio);
+
 private:
     /// @copydoc CadObject::hasValidGeometry
     bool hasValidGeometry(double textModelScale) const override;
