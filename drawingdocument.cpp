@@ -64,48 +64,21 @@ bool sameShape(const ShapeData &a,const ShapeData &b)
 /// @brief 変更された図形だけを保持し、文書へ原子的に復元する履歴コマンド。文書の履歴が所有する。
 class DocumentEditCommand : public QUndoCommand {
 public:
-    /// @brief 前後リストから追加・削除・更新の差分と元の描画位置を保存する。
+    /// @brief 検証済みの差分と元の描画位置を保存する。
     /// @param document 復元先の文書。履歴より長く存在する。
-    /// @param next 検証済みの変更後リスト。
+    /// @param changes 変更された図形の前後値と描画位置。
     /// @param text 操作の表示名。
-    DocumentEditCommand(DrawingDocument *document,const QList<ShapeData> &next,const QString &text)
-        : QUndoCommand(text),m_document(document),m_textScaleFactorsAtCapture(document->m_textScaleFactors) {
-        // afterById: 変更後のUUID検索表。全図形を変更する移動でも二重走査を避ける。
-        QHash<QUuid,const ShapeData*> afterById;
-        // data: 検証済み候補リスト内で生存する各図形への参照。
-        for (const auto &data : next) afterById.insert(data.id,&data);
-        // beforeIds: 変更前に存在したUUIDの集合。追加分の判定に使う。
-        QSet<QUuid> beforeIds;
-        // index: 変更前の描画順。削除を取り消すときに同じ位置へ挿入する。
-        for (qsizetype index=0; index<static_cast<qsizetype>(document->m_objects.size()); ++index) {
-            // before: 追加・削除・更新を分類する変更前の図形。
-            const ShapeData before = document->m_objects[index]->snapshot();
-            beforeIds.insert(before.id);
-            // after: 同じUUIDの変更後の図形。見つからなければ削除。
-            const auto *after = afterById.value(before.id,nullptr);
-            if (!after) m_changes.append({before,std::nullopt,index});
-            else if (!sameShape(before,*after)) m_changes.append({before,*after,index});
-        }
-        // index: 新しい図形を追加する変更後の描画位置。
-        for (qsizetype index=0; index<next.size(); ++index)
-            if (!beforeIds.contains(next[index].id)) m_changes.append({std::nullopt,next[index],index});
+    DocumentEditCommand(DrawingDocument *document, QList<DrawingDocument::ShapeChange> changes,
+                        const QString &text)
+        : QUndoCommand(text), m_document(document), m_changes(std::move(changes)),
+          m_textScaleFactorsAtCapture(document->m_textScaleFactors)
+    {
     }
-    /// @brief 実質的な変更が1件もない場合は履歴へ追加しない。
-    bool empty() const { return m_changes.isEmpty(); }
     /// @brief 変更前の値・UUID・描画順へ戻す。
     void undo() override { apply(false); }
     /// @brief 検証済みの変更後の値・UUID・描画順を再現する。
     void redo() override { apply(true); }
 private:
-    /// @brief 1件の図形変更。未設定のbeforeは追加、未設定のafterは削除を表す。
-    struct Change {
-        // before: 変更前の正確な形状・属性。
-        std::optional<ShapeData> before;
-        // after: 変更後の正確な形状・属性。
-        std::optional<ShapeData> after;
-        // index: 追加・削除する図形の元の描画位置。
-        qsizetype index;
-    };
     /// @brief 履歴確定後に行った縮尺変更を、復元する文字の設定ptにも反映する。
     /// @param snapshot コマンドが保持する確定時の値。元のスナップショットは書き換えない。
     ShapeData restoredShape(const ShapeData &snapshot) const {
@@ -120,68 +93,74 @@ private:
     /// @brief 全差分を反映してから通知し、受信側へ中間状態を見せない。
     /// @param forward 変更後へ進むならtrue、変更前へ戻すならfalse。
     void apply(bool forward) {
-        // byId: 差分の検索表。複数移動・削除でも図形数に比例した走査にする。
-        QHash<QUuid,const Change*> byId;
-        // inserts: 元の描画順で挿入する追加差分への参照。コマンド自身が所有する。
-        QList<const Change*> inserts;
-        // change: 更新・削除・追加の各差分。
+        // pending: 確定前に生成する追加・更新の所有ノード。
+        DrawingDocument::ObjectMap pending;
+        // removed: この方向で削除されるUUID。
+        QSet<QUuid> removed;
+        // inserted: この方向で追加される描画位置とUUID。
+        std::vector<std::pair<std::size_t, QUuid>> inserted;
+        // change: UndoとRedoで対称に扱う前後値。
         for (const auto &change : m_changes) {
             // value: 復元先。source: 復元元の値。
-            const auto &value = forward ? change.after : change.before, &source = forward ? change.before : change.after;
-            if (source) byId.insert(source->id,&change); else inserts.append(&change);
-        }
-        // replacements: 配置を変更する図形の所有候補。コンテナを変更する前に生成する。
-        QHash<QUuid, std::size_t> replacementIndices;
-        // pending: 更新・追加に使用する独立オブジェクト。
-        std::vector<std::unique_ptr<CadObject>> pending;
-        pending.reserve(static_cast<std::size_t>(m_changes.size()));
-        // change: 復元方向で図形が存在する差分。
-        for (const auto &change : m_changes) {
-            // value: 復元するスナップショット。削除方向では未設定。
             const auto &value = forward ? change.after : change.before;
+            const auto &source = forward ? change.before : change.after;
             if (value) {
-                replacementIndices.insert(value->id, pending.size());
-                pending.push_back(makeCadObject(restoredShape(*value)));
+                pending.emplace(value->id, makeCadObject(restoredShape(*value)));
+                if (!source) {
+                    inserted.emplace_back(change.index, value->id);
+                }
+            } else {
+                removed.insert(source->id);
             }
         }
-        // a/b: 復元先の描画位置で比較する追加差分。
-        std::sort(inserts.begin(), inserts.end(), [](const Change *a, const Change *b) {
-            return a->index < b->index;
-        });
-        // remaining: 削除を除いた既存の描画順。変更なしの図形は所有権を移す。
-        std::vector<std::unique_ptr<CadObject>> remaining;
-        remaining.reserve(m_document->m_objects.size());
-        // next: 描画順を復元した確定先。
-        std::vector<std::unique_ptr<CadObject>> next;
-        next.reserve(m_document->m_objects.size() + static_cast<std::size_t>(inserts.size()));
+
+        // order: 追加・削除のときだけ組み立てる描画順。
+        std::optional<std::vector<QUuid>> order;
+        if (!removed.isEmpty() || !inserted.empty()) {
+            order.emplace();
+            order->reserve(m_document->m_drawOrder.size() - static_cast<std::size_t>(removed.size())
+                           + inserted.size());
+            std::sort(inserted.begin(), inserted.end());
+            // insertion: 次に元の描画位置へ戻す要素。
+            auto insertion = inserted.cbegin();
+            // id: 現在の描画順に並ぶ既存図形。
+            for (const QUuid &id : m_document->m_drawOrder) {
+                if (!removed.contains(id)) {
+                    while (insertion != inserted.cend() && insertion->first == order->size()) {
+                        order->push_back((insertion++)->second);
+                    }
+                    order->push_back(id);
+                }
+            }
+            for (; insertion != inserted.cend(); ++insertion) {
+                Q_ASSERT(insertion->first == order->size());
+                order->push_back(insertion->second);
+            }
+        }
+        // objects: 確定図形の所有先。追加分の容量を通知より前に確保する。
+        auto &objects = m_document->m_objects;
+        if (!inserted.empty()) {
+            objects.reserve(objects.size() + inserted.size());
+        }
 
         emit m_document->aboutToChange();
-        // object: 現在の確定図形の所有権。
-        for (auto &object : m_document->m_objects) {
-            // change: 既存UUIDに対応する変更。未登録の場合は変更なし。
-            const auto *change = byId.value(object->id(), nullptr);
-            if (!change) {
-                remaining.push_back(std::move(object));
-            } else if (forward ? change->after.has_value() : change->before.has_value()) {
-                remaining.push_back(std::move(pending[replacementIndices.value(object->id())]));
-            }
+        // id: 所有先から取り除く図形。
+        for (const QUuid &id : removed) {
+            objects.erase(id);
         }
-        // insertion: 追加差分の走査位置。
-        qsizetype insertion = 0;
-        // existing: 残存図形の走査位置。
-        std::size_t existing = 0;
-        while (existing < remaining.size() || insertion < inserts.size()) {
-            if (insertion < inserts.size() && inserts[insertion]->index == static_cast<qsizetype>(next.size())) {
-                // change: 次の描画位置へ復元する追加差分。
-                const auto *change = inserts[insertion++];
-                // value: 追加する図形の値。
-                const auto &value = forward ? change->after : change->before;
-                next.push_back(std::move(pending[replacementIndices.value(value->id)]));
+        // it: 更新は所有権を差し替え、追加は確保済みのノードを移す。
+        for (auto it = pending.begin(); it != pending.end();) {
+            // existing: 更新対象の所有ノード。追加時は見つからない。
+            const auto existing = objects.find(it->first);
+            if (existing == objects.end()) {
+                objects.insert(pending.extract(it++));
             } else {
-                next.push_back(std::move(remaining[existing++]));
+                existing->second = std::move(it++->second);
             }
         }
-        m_document->m_objects = std::move(next);
+        if (order) {
+            m_document->m_drawOrder.swap(*order);
+        }
         // change: モデル全体の確定後に種類別通知を出す差分。
         for (const auto &change : m_changes) {
             // value: 復元後の値。source: 復元前の値。
@@ -194,7 +173,7 @@ private:
     // m_document: このコマンドを所有する文書。コマンド破棄後まで生存する。
     DrawingDocument *m_document;
     // m_changes: 変更図形だけの前後値と描画位置。
-    QList<Change> m_changes;
+    QList<DrawingDocument::ShapeChange> m_changes;
     // m_textScaleFactorsAtCapture: 履歴確定時のレイヤー別累積サイズ換算。縮尺操作自体は履歴に追加しない。
     QHash<QUuid,double> m_textScaleFactorsAtCapture;
 };
@@ -306,11 +285,9 @@ bool DrawingDocument::canCreateShape() const {
 /// @brief 通常表示のレイヤーに所属する図形だけ編集を許可する。
 /// @param id 対象図形UUID。
 bool DrawingDocument::canEditShape(const QUuid &id) const {
-    // data: 対象図形のコピー。
-    const auto data = shape(id);
-    // owner: 対象図形が所属するレイヤーのコピー。
-    const auto owner = data ? layer(data->layerId) : std::nullopt;
-    return owner && effectiveLayerVisibility(owner->id) == LayerVisibility::Visible;
+    // object: 編集対象の読み取り専用参照。
+    const auto *object = findObject(id);
+    return object && effectiveLayerVisibility(object->layerId()) == LayerVisibility::Visible;
 }
 /// @brief レイヤーをアクティブにし、非表示・グレイなら通常表示へ戻す。
 /// @param id 対象レイヤーUUID。存在しなければ変更しない。
@@ -353,14 +330,14 @@ bool DrawingDocument::setLayerScale(const QUuid &id,double denominator,bool scal
     const double ratio=scaleText ? target->scaleDenominator/denominator : 1; // 用紙上のサイズを縮尺比で換算する倍率。
     const double cumulative=m_textScaleFactors.value(id,1)*ratio; // Undo／Redoで維持する累積の設定pt換算。
     if (!std::isfinite(cumulative) || cumulative<=0) return false;
-    // replacements: 検証済みの文字だけを保持する。同じ位置の空要素は変更なし。
-    std::vector<std::unique_ptr<CadObject>> replacements(m_objects.size());
+    // replacements: 置換が必要な検証済みの文字だけを保持する。
+    std::vector<std::unique_ptr<CadObject>> replacements;
     // changed: サイズ変更を通知する文字UUID。
     QList<QUuid> changed;
-    // index: 図形の描画順と置換位置。
-    for (std::size_t index = 0; index < m_objects.size(); ++index) {
+    // objectId: 通知順を維持するため描画順に調べる図形のUUID。
+    for (const QUuid &objectId : m_drawOrder) {
         // object: 現在の文字候補。図形の正本は確定まで更新しない。
-        const auto &object = m_objects[index];
+        const auto *object = findObject(objectId);
         if (object->layerId() != id || object->kind() != ShapeKind::Text) {
             continue;
         }
@@ -374,17 +351,15 @@ bool DrawingDocument::setLayerScale(const QUuid &id,double denominator,bool scal
         }
         if (scaleText) {
             changed.append(object->id());
-            replacements[index] = std::move(candidate);
+            replacements.push_back(std::move(candidate));
         }
     }
     // guard: 縮尺と全候補の確定の間に編集を再入させない。
     QScopedValueRollback<bool> guard(m_mutating, true);
     emit aboutToChange();
-    // index: 検証済み候補を置き換える描画位置。
-    for (std::size_t index = 0; index < replacements.size(); ++index) {
-        if (replacements[index]) {
-            m_objects[index] = std::move(replacements[index]);
-        }
+    // candidate: 検証済みの文字。所属と描画順を維持して置き換える。
+    for (auto &candidate : replacements) {
+        m_objects.at(candidate->id()) = std::move(candidate);
     }
     m_textScaleFactors.insert(id, cumulative);
     for (auto &data : m_layers) if (data.id == id) data.scaleDenominator=denominator; // 対象レイヤーの縮尺だけを更新する。
@@ -403,6 +378,13 @@ QPainterPath DrawingDocument::shapePath(const ShapeData &data) const {
 QRectF DrawingDocument::shapeBounds(const ShapeData &data) const {
     const auto owner=layer(data.layerId); // 紙面mmから実寸への換算元。
     return data.boundsMm(owner ? owner->scaleDenominator : 1);
+}
+/// @copydoc DrawingDocument::shapeBounds(const CadObject &) const
+QRectF DrawingDocument::shapeBounds(const CadObject &object) const
+{
+    // owner: 文字の紙面寸法の換算に使う所属レイヤー。
+    const auto owner = layer(object.layerId());
+    return object.boundingRect(owner ? owner->scaleDenominator : 1);
 }
 /// @brief 表示倍率込みの範囲を検証する。モデル検証でフォントAPIは使用しない。
 /// @param data 確定候補。
@@ -446,16 +428,21 @@ bool DrawingDocument::redo() {
     QScopedValueRollback<bool> guard(m_mutating,true);
     emit historyAboutToRestore(); m_history->redo(); return true;
 }
-/// @brief 有効な差分だけを履歴へ登録し、その場でredoを適用する。
-/// @param next 検証済みの更新候補。
-/// @param text 操作名。
-bool DrawingDocument::commit(const QList<ShapeData> &next,const QString &text) {
-    if (m_mutating) return false;
+/// @copydoc DrawingDocument::commit
+bool DrawingDocument::commit(QList<ShapeChange> changes, const QString &text)
+{
+    if (m_mutating) {
+        return false;
+    }
+    if (changes.isEmpty()) {
+        return true;
+    }
     // command: 履歴へ所有権を移す差分コマンド。
-    auto *command = new DocumentEditCommand(this,next,text);
-    if (command->empty()) { delete command; return true; }
+    auto command = std::make_unique<DocumentEditCommand>(this, std::move(changes), text);
     // guard: push時のredoと各通知を含めて再入を拒否する。
-    QScopedValueRollback<bool> guard(m_mutating,true); m_history->push(command); return true;
+    QScopedValueRollback<bool> guard(m_mutating, true);
+    m_history->push(command.release());
+    return true;
 }
 
 /// @copydoc DrawingDocument::shapes
@@ -464,24 +451,27 @@ QList<ShapeData> DrawingDocument::shapes() const
     // result: UIや候補生成用の、描画順を保った一時的な値。
     QList<ShapeData> result;
     result.reserve(static_cast<qsizetype>(m_objects.size()));
-    // object: 値を取得する確定図形。
-    for (const auto &object : m_objects) {
-        result.append(object->snapshot());
+    // id: 描画順で値を取得する確定図形のUUID。
+    for (const QUuid &id : m_drawOrder) {
+        result.append(m_objects.at(id)->snapshot());
     }
     return result;
 }
 
-/// @brief IDに対応する図形のコピーを返す。存在しない場合は空のoptionalを返す。
-/// @param id 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
+/// @copydoc DrawingDocument::findObject
+const CadObject *DrawingDocument::findObject(const QUuid &id) const
+{
+    // it: 一致する図形の所有ノード。
+    const auto it = m_objects.find(id);
+    return it == m_objects.end() ? nullptr : it->second.get();
+}
+
+/// @copydoc DrawingDocument::shape
 std::optional<ShapeData> DrawingDocument::shape(const QUuid &id) const
 {
-    // shape: 描画順に処理する確定済み図形データ。
-    for (const auto &object : m_objects) {
-        if (object->id() == id) {
-            return object->snapshot();
-        }
-    }
-    return std::nullopt;
+    // object: 値を取得する間だけ参照する確定図形。
+    const auto *object = findObject(id);
+    return object ? std::optional<ShapeData>(object->snapshot()) : std::nullopt;
 }
 
 /// @brief 有効な形状へ新しいUUIDを付けて追加する。不正値や再入時は空のUUIDを返す。
@@ -491,43 +481,69 @@ QUuid DrawingDocument::addShape(ShapeGeometry geometryMm)
     if (m_mutating || !canCreateShape()) return {};
     // data: 検証・追加・表示同期に使う図形データ。
     ShapeData data{QUuid::createUuid(), std::move(geometryMm), {}}; data.layerId = m_activeLayerId;
-    if (!validShape(data)) return {};
-    // next: 追加後の描画順を保持する一時候補。
-    auto next = shapes(); next.append(data);
-    if (!commit(next,tr("図形を作成"))) return {};
+    if (findObject(data.id) || !validShape(data)) return {};
+    if (!commit({{std::nullopt, data, m_drawOrder.size()}}, tr("図形を作成"))) return {};
     return data.id;
 }
 
-/// @brief 対象IDと移動後の形状を全件検証する。モデルは変更しない。
-/// @param ids 操作対象の図形UUID一覧。重複は一括操作でまとめて扱う。
-/// @param delta 開始位置から加える移動量（実寸mm）。
-bool DrawingDocument::canTranslateShapes(const QList<QUuid> &ids, QPointF delta) const
+/// @copydoc DrawingDocument::translationChanges
+std::optional<QList<DrawingDocument::ShapeChange>> DrawingDocument::translationChanges(
+    const QList<QUuid> &ids, QPointF delta) const
 {
-    if (ids.isEmpty() || !std::isfinite(delta.x()) || !std::isfinite(delta.y())) return false;
-    // id: 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
-    for (const auto &id : ids) {
-        // data: 検証・追加・表示同期に使う図形データ。
-        auto data = shape(id);
-        if (!data || !canEditShape(id)) return false;
-        data->positionMm += delta;
-        if (!validShape(*data)) return false;
+    if (ids.isEmpty() || !std::isfinite(delta.x()) || !std::isfinite(delta.y())) {
+        return std::nullopt;
     }
-    return true;
+    // seen: 同じUUIDへの二重移動を避ける対象集合。
+    QSet<QUuid> seen;
+    // changes: 全対象を検証するまで確定しない移動差分。
+    QList<ShapeChange> changes;
+    // id: 移動対象図形の識別子。
+    for (const QUuid &id : ids) {
+        if (seen.contains(id)) {
+            continue;
+        }
+        seen.insert(id);
+        // object: 移動元の確定図形。編集可否を所属レイヤーで判定する。
+        const auto *object = findObject(id);
+        if (!object) {
+            return std::nullopt;
+        }
+        // owner: 検証時に使う所属レイヤーと縮尺。
+        const auto owner = layer(object->layerId());
+        if (!owner || effectiveLayerVisibility(owner->id) != LayerVisibility::Visible) {
+            return std::nullopt;
+        }
+        // candidate: 確定図形を変更せずに移動を検証する独立複製。
+        auto candidate = object->clone();
+        candidate->translate(delta);
+        if (!candidate->isValid(owner->scaleDenominator)) {
+            return std::nullopt;
+        }
+        // before/after: 既存履歴が保持する実寸の前後値。
+        const auto before = object->snapshot();
+        const auto after = candidate->snapshot();
+        if (!sameShape(before, after)) {
+            changes.append({before, after});
+        }
+    }
+    return changes;
 }
 
-/// @brief 全件を検証して移動量を一括反映する。失敗時は全図形を変更しない。
-/// @param ids 操作対象の図形UUID一覧。重複は一括操作でまとめて扱う。
-/// @param delta 開始位置から加える移動量（実寸mm）。
+/// @copydoc DrawingDocument::canTranslateShapes
+bool DrawingDocument::canTranslateShapes(const QList<QUuid> &ids, QPointF delta) const
+{
+    return translationChanges(ids, delta).has_value();
+}
+
+/// @copydoc DrawingDocument::translateShapes
 bool DrawingDocument::translateShapes(const QList<QUuid> &ids, QPointF delta)
 {
-    if (m_mutating || !canTranslateShapes(ids, delta)) return false;
-    // unique: 重複を取り除いた対象UUIDの集合。
-    const QSet<QUuid> unique(ids.cbegin(), ids.cend());
-    // next: 全件を検証した移動を1操作へまとめる候補。
-    auto next = shapes();
-    // data: 対象UUIDだけの配置を更新する図形。
-    for (auto &data : next) if (unique.contains(data.id)) data.positionMm += delta;
-    return commit(next,tr("図形を移動"));
+    if (m_mutating) {
+        return false;
+    }
+    // changes: 確定可能な移動差分。不正な対象があれば全件中止する。
+    auto changes = translationChanges(ids, delta);
+    return changes && commit(std::move(*changes), tr("図形を移動"));
 }
 
 /// @brief 存在を全件確認して図形を削除する。重複IDは1回だけ処理する。
@@ -539,11 +555,17 @@ bool DrawingDocument::removeShapes(const QList<QUuid> &ids)
     for (const auto &id : ids) if (!canEditShape(id)) return false;
     // unique: 重複を取り除いた対象UUIDの集合。
     const QSet<QUuid> unique(ids.cbegin(), ids.cend());
-    // next: 指定した図形だけを除いた変更候補。
-    auto next = shapes();
-    // data: 削除対象のUUIDを判定する各図形。
-    next.erase(std::remove_if(next.begin(),next.end(),[&](const ShapeData &data) { return unique.contains(data.id); }),next.end());
-    return commit(next,tr("図形を削除"));
+    // changes: 元の描画位置を含む削除差分。
+    QList<ShapeChange> changes;
+    // index: Undoで再挿入する元の描画位置。
+    for (std::size_t index = 0; index < m_drawOrder.size(); ++index) {
+        // id: 現在の図形UUID。
+        const QUuid &id = m_drawOrder[index];
+        if (unique.contains(id)) {
+            changes.append({m_objects.at(id)->snapshot(), std::nullopt, index});
+        }
+    }
+    return commit(std::move(changes), tr("図形を削除"));
 }
 
 /// @brief 実寸の端点を検証して直線を更新する。座標やサイズが不正な場合は形状を維持する。
@@ -557,17 +579,7 @@ bool DrawingDocument::setLineEndpoints(const QUuid &id, const QLineF &lineMm)
     if (!original || !canEditShape(id) || original->kind() != ShapeKind::Line) return false;
     // next: 実寸座標に統合した候補形状。配置を0にし、ローカル座標の範囲制限にも合わせる。
     ShapeData next = *original; next.geometryMm = lineMm; next.positionMm = {};
-    if (!validShape(next)) return false;
-    // current: 比較用の変更前の両端座標（実寸mm）。
-    const QLineF current = std::get<QLineF>(original->geometryMm).translated(original->positionMm);
-    // 微小な有効変更を失わないよう、座標ごとに厳密比較して無変更だけを除く。
-    if (current.x1() == lineMm.x1() && current.y1() == lineMm.y1()
-        && current.x2() == lineMm.x2() && current.y2() == lineMm.y2()) return true;
-    // shapes: 同じUUIDと描画位置を維持した変更候補。
-    auto shapes = this->shapes();
-    // data: 対象の形状だけを置き換える図形。
-    for (auto &data : shapes) if (data.id == next.id) { data = next; break; }
-    return commit(shapes,tr("図形を編集"));
+    return updateShape(next);
 }
 
 /// @brief 幅・高さが正の実寸矩形を検証して置き換える。無変更・不正値では通知しない。
@@ -581,16 +593,7 @@ bool DrawingDocument::setRectangleBounds(const QUuid &id, const QRectF &boundsMm
     if (!original || !canEditShape(id) || original->kind() != ShapeKind::Rectangle) return false;
     // next: 配置を実寸形状へ統合して検証する候補。通知中もUUIDを固定して保持する。
     ShapeData next = *original; next.geometryMm = boundsMm; next.positionMm = {};
-    if (!validShape(next)) return false;
-    // current: 配置移動量を反映した変更前の矩形（実寸mm）。
-    const QRectF current = std::get<QRectF>(original->geometryMm).translated(original->positionMm);
-    if (current.x() == boundsMm.x() && current.y() == boundsMm.y()
-        && current.width() == boundsMm.width() && current.height() == boundsMm.height()) return true;
-    // shapes: 同じUUIDと描画位置を維持した変更候補。
-    auto shapes = this->shapes();
-    // data: 対象の形状だけを置き換える図形。
-    for (auto &data : shapes) if (data.id == next.id) { data = next; break; }
-    return commit(shapes,tr("図形を編集"));
+    return updateShape(next);
 }
 
 /// @brief 中心の実寸座標を変えずに、有限の正半径で円を更新する。
@@ -608,13 +611,7 @@ bool DrawingDocument::setCircleRadius(const QUuid &id, double radiusMm)
     ShapeData next = *original;
     next.positionMm = {}; next.geometryMm = CircleGeometry{circle.centerMm + original->positionMm, radiusMm,
                                                           circle.startAngleDeg,circle.sweepAngleDeg};
-    if (!validShape(next)) return false;
-    if (circle.radiusMm == radiusMm) return true;
-    // shapes: 同じUUIDと描画位置を維持した変更候補。
-    auto shapes = this->shapes();
-    // data: 対象の形状だけを置き換える図形。
-    for (auto &data : shapes) if (data.id == next.id) { data = next; break; }
-    return commit(shapes,tr("図形を編集"));
+    return updateShape(next);
 }
 
 /// @brief 全属性を検証して更新し、通知中は候補値をコピーで保持して再入を拒否する。
@@ -626,9 +623,8 @@ bool DrawingDocument::updateShape(const ShapeData &candidate)
     // original: 同じ図形種類とUUIDを確認する変更前の値。
     const auto original = shape(next.id);
     if (m_mutating || !original || !canEditShape(next.id) || next.layerId != original->layerId || original->kind() != next.kind() || !validShape(next) || !layer(next.layerId)) return false;
-    // shapes: 同じUUIDと描画位置を維持した変更候補。
-    auto shapes = this->shapes();
-    // data: 対象の形状だけを置き換える図形。
-    for (auto &data : shapes) if (data.id == next.id) { data = next; break; }
-    return commit(shapes,tr("図形を編集"));
+    if (sameShape(*original, next)) {
+        return true;
+    }
+    return commit({{*original, next}}, tr("図形を編集"));
 }

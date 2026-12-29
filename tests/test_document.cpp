@@ -56,6 +56,58 @@ private slots:
         }
     }
 
+    /// @brief UUID検索と描画順が追加・削除・履歴の通知時に一致していることを検証する。
+    void lookupAndDrawOrderStayConsistent()
+    {
+        // document: 二つのレイヤーにまたがる確定図形を保持する文書。
+        DrawingDocument document;
+        // first: 最初のレイヤーに描画する直線。
+        const auto first = document.addShape(QLineF(0, 0, 10, 0));
+        QVERIFY(!document.addLayer().isNull());
+        // middle: 別レイヤーに描画する四角形。
+        const auto middle = document.addShape(QRectF(0, 0, 10, 10));
+        // last: 手前の円。
+        const auto last = document.addShape(CircleGeometry{{0, 0}, 10});
+        // originalOrder: 最初の描画順を変更前の値で保持する。
+        const std::vector<QUuid> originalOrder{first, middle, last};
+        // afterRemoval: 二つの図形を削除した後の描画順。
+        const std::vector<QUuid> afterRemoval{middle};
+        QCOMPARE(document.drawOrder(), originalOrder);
+        // unchanged: 編集対象外の四角形。比較には図形の識別子だけを使用する。
+        const auto unchanged = document.findObject(middle)->id();
+        QVERIFY(document.translateShapes({last, first, last}, QPointF(5, 0)));
+        QCOMPARE(document.drawOrder(), originalOrder);
+        QCOMPARE(document.findObject(first)->position(), QPointF(5, 0));
+        QCOMPARE(document.findObject(last)->position(), QPointF(5, 0));
+
+        // removed: 各通知が全削除の確定後に発行された回数。
+        int removed = 0;
+        connect(&document, &DrawingDocument::shapeRemoved, &document, [&](const QUuid &id) {
+            QVERIFY(id == first || id == last);
+            QCOMPARE(document.drawOrder(), afterRemoval);
+            QVERIFY(!document.findObject(first));
+            QVERIFY(!document.findObject(last));
+            QCOMPARE(document.findObject(middle)->id(), unchanged);
+            ++removed;
+        });
+        // restored: 各通知が全復元の確定後に発行された回数。
+        int restored = 0;
+        connect(&document, &DrawingDocument::shapeAdded, &document, [&](const QUuid &id) {
+            QVERIFY(id == first || id == last);
+            QCOMPARE(document.drawOrder(), originalOrder);
+            QCOMPARE(document.findObject(first)->position(), QPointF(5, 0));
+            QCOMPARE(document.findObject(last)->position(), QPointF(5, 0));
+            QCOMPARE(document.findObject(middle)->id(), unchanged);
+            ++restored;
+        });
+        QVERIFY(document.removeShapes({last, first, last}));
+        QCOMPARE(removed, 2);
+        QVERIFY(document.undo());
+        QCOMPARE(restored, 2);
+        QVERIFY(document.redo());
+        QCOMPARE(removed, 4);
+    }
+
     /// @brief 初期レイヤー・追加採番・名前検証・所属UUIDとレイヤー履歴を検証する。
     void layerIdentityAndHistory() {
         // document: 常に1つ以上のレイヤーを所有する文書。

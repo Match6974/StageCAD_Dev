@@ -24,9 +24,9 @@ QList<QUuid> ShapeSelectionModel::selectedIds() const
     // ids: 呼び出し元へ値で返す選択UUID一覧。
     QList<QUuid> ids;
     if (m_document) {
-        // shape: 文書が保持する確定済み図形。表示順に走査する。
-        for (const auto &shape : m_document->shapes())
-            if (m_selectedIds.contains(shape.id) && m_document->canEditShape(shape.id)) ids.append(shape.id);
+        // id: 文書の描画順に走査する確定図形のUUID。
+        for (const auto &id : m_document->drawOrder())
+            if (m_selectedIds.contains(id) && m_document->canEditShape(id)) ids.append(id);
     }
     return ids;
 }

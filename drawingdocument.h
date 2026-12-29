@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QHash>
 #include <QList>
+#include <unordered_map>
 #include <vector>
 #include <optional>
 class QUndoStack;
@@ -30,6 +31,11 @@ public:
     ~DrawingDocument() override;
     /// @brief 描画順に並ぶ確定図形の独立した値を取得する。
     QList<ShapeData> shapes() const;
+    /// @brief 描画順のUUID一覧を返す。文書の変更をまたいで参照やイテレータを保持しない。
+    const std::vector<QUuid> &drawOrder() const { return m_drawOrder; }
+    /// @brief 確定図形を読み取り専用で参照する。未登録ならnullptr。
+    /// @param id 図形UUID。戻り値は文書の変更をまたいで保持しない。
+    const CadObject *findObject(const QUuid &id) const;
     /// @brief IDに対応する図形のコピーを返す。存在しない場合は空のoptionalを返す。
     /// @param id 図形インスタンスを識別するUUID。CSVの機能IDとは別に扱う。
     std::optional<ShapeData> shape(const QUuid &id) const;
@@ -98,6 +104,9 @@ public:
     /// @brief 文字の設定pt・レイヤー縮尺と配置を含む実寸mmの外接範囲を返す。
     /// @param data 文書内の図形データ。
     QRectF shapeBounds(const ShapeData &data) const;
+    /// @brief 値への変換を挟まず確定図形の実寸境界を取得する。
+    /// @param object 文書が所有する確定図形。
+    QRectF shapeBounds(const CadObject &object) const;
     /// @brief レイヤーの表示換算を含めて実寸座標範囲を検証する。
     /// @param data 候補の図形データ。
     bool validShape(const ShapeData &data) const;
@@ -148,17 +157,37 @@ private:
     QList<DrawingLayer> m_layers;
     // m_activeLayerId: 新規図形の所属先。必ず既存レイヤーを指す。
     QUuid m_activeLayerId;
-    /// @brief 有効な候補リストの差分を1操作として履歴へ追加し、表示へ通知する。
-    /// @param next 描画順に並ぶ検証済みの確定候補。文書のUUIDは一意。
+    /// @brief 既存履歴に渡す検証済みの図形差分。追加・削除では片側だけを保持する。
+    struct ShapeChange
+    {
+        std::optional<ShapeData> before; // 変更前の状態。
+        std::optional<ShapeData> after; // 変更後の状態。
+        std::size_t index = 0; // 追加・削除時の描画位置。属性編集時は使用しない。
+    };
+    /// @brief 指定した図形だけの差分を一つの履歴操作として確定する。
+    /// @param changes 検証済みの前後状態。UUIDは重複しない。
     /// @param text 操作を識別する日本語名。
-    bool commit(const QList<ShapeData> &next, const QString &text);
+    bool commit(QList<ShapeChange> changes, const QString &text);
+    /// @brief 移動の全候補を生成・検証する。無効な対象があればnulloptを返す。
+    /// @param ids 対象図形UUID。重複は一つにまとめる。
+    /// @param delta 移動開始位置から加える実寸mmの量。
+    std::optional<QList<ShapeChange>> translationChanges(const QList<QUuid> &ids, QPointF delta) const;
     // m_history: 文書が所有する差分コマンドの履歴。外部には直接公開しない。
     QUndoStack *m_history;
 
     // m_textScaleFactors: 履歴外の縮尺操作で変えた設定ptの累積倍率。描画は実際のpt値だけを使う。
     QHash<QUuid,double> m_textScaleFactors;
-    // m_objects: 確定図形の唯一の所有コンテナ。RF-04まで描画順に保持する。
-    std::vector<std::unique_ptr<CadObject>> m_objects;
+    /// @brief QtのUUIDハッシュを標準コンテナで使用する。
+    struct UuidHash
+    {
+        /// @brief UUIDをハッシュ値に変換する。
+        /// @param id 検索対象の識別子。
+        std::size_t operator()(const QUuid &id) const noexcept { return qHash(id); }
+    };
+    // ObjectMap: UUIDから確定図形の単独所有権を引くコンテナ。
+    using ObjectMap = std::unordered_map<QUuid, std::unique_ptr<CadObject>, UuidHash>;
+    ObjectMap m_objects; // 図形の唯一の所有先。反復順に意味は持たせない。
+    std::vector<QUuid> m_drawOrder; // 奥から手前への描画順。図形へのポインタは保持しない。
     // m_mutating: モデルの変更通知中に入れ子の変更を受け付けないための再入防止フラグ。
     bool m_mutating = false;
 };

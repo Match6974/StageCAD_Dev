@@ -6,6 +6,7 @@
 #include "drawingview.h"
 #include "drawingsettings.h"
 #include "drawingdocument.h"
+#include "cadobject.h"
 #include "shapeselectionmodel.h"
 
 #include <QGraphicsRectItem>
@@ -159,8 +160,8 @@ DrawingView::DrawingView(DrawingSettings *settings, QWidget *parent)
         // active: 今回の表示換算へ反映するアクティブレイヤーの値。
         const auto active = m_document->layer(m_document->activeLayerId());
         if (active) m_settings->setScaleDenominator(active->scaleDenominator);
-        // data: 表示属性を再適用する確定図形。
-        for (const auto &data : m_document->shapes()) syncShape(data.id);
+        // id: 表示属性を再適用する確定図形のUUID。
+        for (const auto &id : m_document->drawOrder()) syncShape(id);
     });
     connect(m_document, &DrawingDocument::shapeAdded, this, &DrawingView::syncShape);
     connect(m_document, &DrawingDocument::shapeChanged, this, &DrawingView::syncShape);
@@ -472,10 +473,10 @@ void DrawingView::syncShape(const QUuid &id)
     }
     // Undoで途中の図形を復元した場合も、モデルの描画順へ表示順・ヒット判定順を揃える。
     m_shapes.clear();
-    // shape: 文書が保持する元の描画順の図形。
-    for (const auto &shape : m_document->shapes()) {
+    // id: 文書が保持する元の描画順の図形UUID。
+    for (const auto &id : m_document->drawOrder()) {
         // graphics: すでに復元済みの表示アイテム。シーンが所有する。
-        auto *graphics = m_shapeGraphics.value(shape.id,nullptr);
+        auto *graphics = m_shapeGraphics.value(id,nullptr);
         if (graphics) { graphics->setZValue(m_shapes.size()); m_shapes.append(graphics); }
     }
     if (m_vertexMarker) m_vertexMarker->setZValue(m_shapes.size()+1);
@@ -646,9 +647,13 @@ void DrawingView::updateSceneBounds()
     const QRectF paperBounds = m_paper->rect().adjusted(-margin, -margin, margin, margin);
     // bounds: 検証・描画・測定対象の外接矩形（特記がなければ実寸mm）。
     QRectF bounds = m_contentBounds.isEmpty() ? paperBounds : paperBounds.united(m_contentBounds);
-    // shape: 描画順に処理する確定済み図形データ。
-    for (const auto &shape : m_document->shapes())
-        bounds = bounds.united(m_document->shapeBounds(shape).adjusted(-1, -1, 1, 1));
+    // id: 描画順に処理する確定図形のUUID。
+    for (const auto &id : m_document->drawOrder()) {
+        // object: 境界の計算中だけ参照する確定図形。
+        const auto *object = m_document->findObject(id);
+        Q_ASSERT(object);
+        bounds = bounds.united(m_document->shapeBounds(*object).adjusted(-1, -1, 1, 1));
+    }
     scene()->setSceneRect(bounds);
 }
 
