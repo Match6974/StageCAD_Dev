@@ -5,6 +5,7 @@
 #ifndef DIMENSIONGEOMETRY_H
 #define DIMENSIONGEOMETRY_H
 
+#include <QHash>
 #include <QLineF>
 #include <QUuid>
 #include <QPainterPath>
@@ -16,6 +17,10 @@
 enum class DimensionAxis { Horizontal, Vertical };
 /// @brief 寸法値の表示単位。内部測定値は実寸mm。
 enum class DimensionUnit { Millimeter, Centimeter, Meter };
+/// @brief 版付き固定規格の識別子。名称は表示時に解決する。
+enum class DimensionPreset { StageCadV1, JisStyleV1, IsoStyleV1 };
+/// @brief 文字ブロックの描画方向。
+enum class DimensionTextRotation { Horizontal, Along, HorizontalOrVertical };
 
 /// @brief 作成時に寸法ごとにコピーされ、全区間で共通の表示設定。
 struct DimensionFormat
@@ -47,12 +52,30 @@ struct DimensionReference
 /// @param second 比較先の参照。
 bool operator==(const DimensionReference &first, const DimensionReference &second);
 
+/// @brief 測定点の補助線に対する明示的な設定。空は継承。
+struct DimensionExtensionOverride
+{
+    std::optional<bool> visible; // 明示的なOFFも保持する。
+    std::optional<bool> dotted; // 点線または実線の明示設定。
+    std::optional<double> gapMm; // 開始間隔（用紙mm）。
+    std::optional<double> projectionMm; // 突出量（用紙mm）。
+};
+
+/// @brief 寸法値と注記のブロックに適用する区間別設定。
+struct DimensionTextOverride
+{
+    QPointF offsetMm; // 寸法軸方向と直角方向の補正（用紙mm）。
+    std::optional<DimensionTextRotation> rotation; // 空なら共通設定を使う。
+    std::optional<bool> flipped; // 空なら共通設定を使う。
+};
+
 /// @brief 寸法内で識別できる測定点。
 struct DimensionPoint
 {
     QUuid id; // 点の安定した識別子。
     QPointF positionMm; // 配置移動量を加える前の測定点（実寸mm）。
     std::optional<DimensionReference> reference; // 非連動点では未設定。
+    DimensionExtensionOverride extension; // 共有点の個別補助線設定。
     int extensionSign = 0; // 一致時に使用する直前の補助線方向。未設定は0。
 };
 
@@ -63,6 +86,10 @@ struct DimensionGeometry
     std::vector<DimensionPoint> points; // 入力順で保持する共有測定点。
     std::vector<QUuid> segmentIds; // 隣接する測定点間の安定した区間ID。
     double offsetMm = 0; // 最初と最後の点の中点からの符号付き実寸mm。
+    DimensionPreset preset = DimensionPreset::StageCadV1; // 適用中の規格と版。
+    DimensionExtensionOverride extension; // 全測定点に適用する共通設定。
+    DimensionTextOverride text; // 全区間が継承する共通設定。
+    QHash<QUuid, DimensionTextOverride> segmentText; // 区間IDごとの外観指定。
     DimensionFormat format; // 全区間で共通の表示設定。
 };
 

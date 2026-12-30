@@ -109,7 +109,7 @@ DimensionLabel formatDimension(double distanceMm, const DimensionFormat &format)
     // factor: 表示単位で指定桁に四捨五入するための倍率。
     const double factor = std::pow(10.0, decimals);
     // rounded: 表示だけに使用する丸め済み数値。
-    const double rounded = std::round(distanceMm / divisor * factor) / factor;
+    const double rounded = std::round(distanceMm * factor / divisor) / factor;
     // value: 数値の前後に単位・付加文字列を指定の順に連結する。
     QString value = format.prefix + QString::number(rounded, 'f', decimals);
     if (format.showUnit) value += QLatin1Char(' ') + symbol;
@@ -124,10 +124,28 @@ bool operator==(const DimensionReference &first, const DimensionReference &secon
         && first.firstVertex == second.firstVertex && first.lastVertex == second.lastVertex;
 }
 
+namespace {
+/// @brief 補助線の明示設定（未設定と0・OFFを含む）を比較する。
+bool equalExtension(const DimensionExtensionOverride &a, const DimensionExtensionOverride &b)
+{
+    return a.visible == b.visible && a.dotted == b.dotted && a.gapMm == b.gapMm
+        && a.projectionMm == b.projectionMm;
+}
+
+/// @brief 文字ブロックの位置補正・回転・反転を比較する。
+bool equalText(const DimensionTextOverride &a, const DimensionTextOverride &b)
+{
+    return a.offsetMm.x() == b.offsetMm.x() && a.offsetMm.y() == b.offsetMm.y()
+        && a.rotation == b.rotation && a.flipped == b.flipped;
+}
+}
+
 /// @copydoc operator==(const DimensionGeometry &, const DimensionGeometry &)
 bool operator==(const DimensionGeometry &first, const DimensionGeometry &second)
 {
-    if (first.axis != second.axis || first.offsetMm != second.offsetMm
+    if (first.axis != second.axis || first.offsetMm != second.offsetMm || first.preset != second.preset
+        || !equalExtension(first.extension, second.extension) || !equalText(first.text, second.text)
+        || first.segmentText.size() != second.segmentText.size()
         || first.segmentIds != second.segmentIds || first.points.size() != second.points.size()) return false;
     // index: 安定した点IDと座標を入力順に比較する位置。
     for (std::size_t index = 0; index < first.points.size(); ++index) {
@@ -135,7 +153,13 @@ bool operator==(const DimensionGeometry &first, const DimensionGeometry &second)
         const auto &a = first.points[index];
         const auto &b = second.points[index];
         if (a.id != b.id || a.positionMm.x() != b.positionMm.x()
-            || a.positionMm.y() != b.positionMm.y() || !(a.reference == b.reference) || a.extensionSign != b.extensionSign) return false;
+            || a.positionMm.y() != b.positionMm.y() || !(a.reference == b.reference) || !equalExtension(a.extension, b.extension)
+            || a.extensionSign != b.extensionSign) return false;
+    }
+    // entry: 同じ区間IDに明示された外観差分を比較する位置。
+    for (auto entry = first.segmentText.cbegin(); entry != first.segmentText.cend(); ++entry) {
+        const auto other = second.segmentText.constFind(entry.key()); // 相手の区間の設定。
+        if (other == second.segmentText.cend() || !equalText(entry.value(), other.value())) return false;
     }
     // a/b: 比較する二つの表示設定。
     const auto &a = first.format;
