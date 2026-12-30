@@ -199,6 +199,12 @@ bool DrawingView::setActiveTool(DrawingTool tool)
     return true;
 }
 
+/// @copydoc DrawingView::setDimensionLinking
+void DrawingView::setDimensionLinking(bool enabled)
+{
+    m_document->setDimensionLinking(enabled);
+}
+
 /// @copydoc DrawingView::setDimensionChain
 void DrawingView::setDimensionChain(bool chain)
 {
@@ -305,7 +311,7 @@ ToolInput DrawingView::drawingInput(QPointF point, bool constrainLine)
     if (!hit) return input;
     m_dimensionSnap = input.pointMm = hit->positionMm;
     const auto *target = m_document->findObject(hit->reference.shapeId); // 参照先の所属の判定。
-    if (m_dimensionLinking && target && target->layerId() == m_document->activeLayerId()) {
+    if (m_document->dimensionLinking() && target && target->layerId() == m_document->activeLayerId()) {
         input.reference = hit->reference;
     }
     return input;
@@ -949,6 +955,13 @@ void DrawingView::resizeEvent(QResizeEvent *event)
 
 /// @brief 原点、距離測定の点と線、作成途中の図形を最前面へ描画する。
 /// @param painter 呼び出し元から受け取る描画先。保存・復元で描画状態を保つ。
+void DrawingView::highlightDimensionDetail(QPointF point, QLineF interval, bool visible)
+{
+    m_dimensionDetailPoint = visible ? std::optional{point} : std::nullopt;
+    m_dimensionDetailInterval = interval;
+    viewport()->update();
+}
+
 void DrawingView::drawForeground(QPainter *painter, const QRectF &)
 {
     painter->save();
@@ -958,6 +971,14 @@ void DrawingView::drawForeground(QPainter *painter, const QRectF &)
     painter->setPen(pen);
     // radius: 原点マーカーを画面上の6pxに保つための実寸mm半径。
     const double radius = 6.0 / std::abs(transform().m11());
+    if (m_dimensionDetailPoint) {
+        QPen highlight(QColor("#1674bd"), 2);
+        highlight.setCosmetic(true);
+        painter->setPen(highlight);
+        if (!m_dimensionDetailInterval.isNull()) painter->drawLine(m_dimensionDetailInterval);
+        painter->drawEllipse(*m_dimensionDetailPoint, radius, radius);
+        painter->setPen(pen);
+    }
     painter->drawLine(QPointF(-radius, 0), QPointF(radius, 0));
     painter->drawLine(QPointF(0, -radius), QPointF(0, radius));
     if (m_first) {

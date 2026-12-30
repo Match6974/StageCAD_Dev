@@ -40,6 +40,7 @@ signals:
     /// @param point 用紙中心基準の実寸座標（mm）。
     /// @param visible 頂点マーカーを表示するかどうか。
     void vertexHighlighted(QPointF point, bool visible);
+    void dimensionDetailHighlighted(QPointF point, QLineF interval, bool visible);
 protected:
     /// @brief Enterで1項目を確定し、Escで未確定入力を戻す。
     /// @param watched 編集用入力欄。所有権はパネル内のグループにある。

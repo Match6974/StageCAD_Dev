@@ -17,6 +17,9 @@
 #include "textlayout.h"
 #include "textalignmenteditor.h"
 #include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLineEdit>
 #include <limits>
 #include "pdfcalibrationdialog.h"
 #include "pdfpageitem.h"
@@ -184,6 +187,7 @@ MainWindow::MainWindow(QWidget *parent)
     infoDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
     m_objectInfoPanel = new ObjectInfoPanel(m_drawingView->document(), m_drawingView->selectionModel(), infoDock);
     connect(m_objectInfoPanel,&ObjectInfoPanel::vertexHighlighted,m_drawingView,&DrawingView::highlightVertex);
+    connect(m_objectInfoPanel, &ObjectInfoPanel::dimensionDetailHighlighted, m_drawingView, &DrawingView::highlightDimensionDetail);
     infoDock->setWidget(m_objectInfoPanel); addDockWidget(Qt::RightDockWidgetArea, infoDock);
     resizeDocks({infoDock}, {260}, Qt::Horizontal);
     viewMenu->addAction(infoDock->toggleViewAction());
@@ -236,6 +240,103 @@ MainWindow::MainWindow(QWidget *parent)
         dimensionLinkAction->setVisible(tool == DrawingTool::Dimension);
     });
     connect(dimensionLink, &QCheckBox::toggled, m_drawingView, &DrawingView::setDimensionLinking);
+    // unit: 未選択なら文書既定値、寸法だけの選択なら一括編集に接続する。
+    auto *unit = new QComboBox(m_toolOptionsToolbar);
+    unit->setObjectName("dimensionUnit");
+    unit->addItems({tr("複数の値"), "mm", "cm", "m"});
+    auto *unitAction = m_toolOptionsToolbar->addWidget(unit);
+    auto *setup = new QPushButton(tr("寸法設定…"), m_toolOptionsToolbar);
+    auto *setupAction = m_toolOptionsToolbar->addWidget(setup);
+    auto *dimensionDocument = m_drawingView->document();
+    auto *dimensionSelection = m_drawingView->selectionModel();
+    const auto refreshDimensionOptions = [=, this] {
+        const auto ids = dimensionSelection->selectedIds();
+        const bool creating = m_drawingView->activeTool() == DrawingTool::Dimension;
+        unitAction->setVisible(creating || !ids.isEmpty());
+        setupAction->setVisible(creating);
+        std::optional<DimensionUnit> common;
+        bool mixed = false;
+        for (const auto &id : ids) {
+            const auto data = dimensionDocument->shape(id);
+            const auto *geometry = data ? std::get_if<DimensionGeometry>(&data->geometryMm) : nullptr;
+            if (!geometry) {
+                unit->setCurrentIndex(0);
+                unit->setEnabled(false);
+                return;
+            }
+            if (common && *common != geometry->format.unit) mixed = true;
+            common = geometry->format.unit;
+        }
+        unit->setEnabled(true);
+        unit->setCurrentIndex(mixed ? 0 : int(common.value_or(dimensionDocument->dimensionDefaults().format.unit)) + 1);
+    };
+    connect(m_drawingView, &DrawingView::activeToolChanged, this, refreshDimensionOptions);
+    connect(dimensionSelection, &ShapeSelectionModel::selectionChanged, this, refreshDimensionOptions);
+    connect(dimensionDocument, &DrawingDocument::shapesCommitted, this, refreshDimensionOptions);
+    connect(unit, &QComboBox::activated, this, [=](int index) {
+        if (index <= 0) {
+            refreshDimensionOptions();
+            return;
+        }
+        const auto selected = DimensionUnit(index - 1);
+        const auto ids = dimensionSelection->selectedIds();
+        if (ids.isEmpty()) {
+            auto format = dimensionDocument->dimensionDefaults().format;
+            format.unit = selected;
+            dimensionDocument->setDimensionDefaults(format, dimensionDocument->dimensionDefaults().preset);
+        } else {
+            dimensionDocument->editDimensions(ids, [selected](auto &geometry) { geometry.format.unit = selected; });
+        }
+        refreshDimensionOptions();
+    });
+    connect(setup, &QPushButton::clicked, this, [=, this] {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("新規寸法の設定"));
+        auto *form = new QFormLayout(&dialog);
+        const auto defaults = dimensionDocument->dimensionDefaults();
+        QComboBox mode(&dialog), preset(&dialog), displayUnit(&dialog);
+        mode.addItems({tr("標準寸法"), tr("直列寸法")});
+        mode.setCurrentIndex(dimensionMode->currentIndex());
+        preset.addItems({tr("StageCAD標準"), tr("JIS風（暫定）"), tr("ISO風（暫定）")});
+        preset.setCurrentIndex(int(defaults.preset));
+        displayUnit.addItems({"mm", "cm", "m"});
+        displayUnit.setCurrentIndex(int(defaults.format.unit));
+        QSpinBox decimals(&dialog);
+        decimals.setRange(0, 6);
+        decimals.setValue(defaults.format.decimals);
+        QLineEdit prefix(defaults.format.prefix, &dialog), suffix(defaults.format.suffix, &dialog),
+            note(defaults.format.note, &dialog);
+        QCheckBox showUnit(tr("単位記号を表示"), &dialog), showValue(tr("寸法値を表示"), &dialog),
+            linking(tr("図形と連動"), &dialog), continuous(tr("寸法線を連続作成"), &dialog);
+        showUnit.setChecked(defaults.format.showUnit);
+        showValue.setChecked(defaults.format.showValue);
+        linking.setChecked(dimensionLink->isChecked());
+        continuous.setEnabled(false);
+        form->addRow(tr("作図モード"), &mode);
+        form->addRow(tr("固定規格"), &preset);
+        form->addRow(tr("表示単位"), &displayUnit);
+        form->addRow(tr("小数点以下"), &decimals);
+        form->addRow(tr("接頭辞"), &prefix);
+        form->addRow(tr("接尾辞"), &suffix);
+        form->addRow(tr("注記"), &note);
+        form->addRow(&showUnit);
+        form->addRow(&showValue);
+        form->addRow(&linking);
+        form->addRow(&continuous);
+        QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(&buttons);
+        connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        DimensionFormat format{DimensionUnit(displayUnit.currentIndex()), decimals.value(), showUnit.isChecked(),
+            showValue.isChecked(), prefix.text(), suffix.text(), note.text()};
+        dimensionDocument->setDimensionDefaults(format, DimensionPreset(preset.currentIndex()));
+        dimensionMode->setCurrentIndex(mode.currentIndex());
+        dimensionLink->setChecked(linking.isChecked());
+        refreshDimensionOptions();
+        m_drawingView->viewport()->update();
+    });
+    refreshDimensionOptions();
     m_pointInputPanel = new QWidget(m_toolOptionsToolbar);
     m_pointInputPanel->setObjectName("drawingPointPanel");
     // pointLayout: X/Y入力と点指定ボタンを横に並べるレイアウト。

@@ -7,6 +7,7 @@
 #include "shapeselectionmodel.h"
 #include <QComboBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -20,12 +21,14 @@ DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *s
       m_form(new QFormLayout(this)), m_summary(new QLabel(this)), m_error(new QLabel(this)),
       m_point(new QComboBox(this)), m_interval(new QComboBox(this))
 {
+    setObjectName("dimensionProperties");
     m_form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     m_form->addRow(m_summary);
     addField(tr("寸法規格"), [](const auto &g) { return int(g.preset); },
              [](auto &g, const auto &v) { g.preset = DimensionPreset(v.toInt()); },
              {tr("StageCAD標準"), tr("JIS風（暫定）"), tr("ISO風（暫定）")});
     auto *reset = new QPushButton(tr("規格の初期値に戻す"), this);
+    reset->setObjectName("resetDimensionAppearance");
     m_form->addRow(reset);
     connect(reset, &QPushButton::clicked, this, [this] {
         edit([](auto &g) {
@@ -71,7 +74,18 @@ DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *s
     }
     addField(tr("オフセット (mm)"), [](const auto &g) { return g.offsetMm; },
              [](auto &g, const auto &v) { g.offsetMm = v.toDouble(); }, {}, true);
-    m_form->addRow(tr("文字設定の適用先"), m_interval);
+    auto *intervalRow = new QWidget(this);
+    auto *intervalLayout = new QHBoxLayout(intervalRow);
+    intervalLayout->setContentsMargins(0, 0, 0, 0);
+    intervalLayout->addWidget(m_interval);
+    for (const int step : {-1, 1}) {
+        auto *button = new QPushButton(step < 0 ? tr("前") : tr("次"), intervalRow);
+        intervalLayout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, step] {
+            m_interval->setCurrentIndex(std::clamp(m_interval->currentIndex() + step, 0, m_interval->count() - 1));
+        });
+    }
+    m_form->addRow(tr("文字設定の適用先"), intervalRow);
     m_form->addRow(tr("測定点"), m_point);
     connect(m_interval, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
     connect(m_point, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
@@ -130,6 +144,21 @@ DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *s
         g.points.at(m_point->currentIndex()).extension.visible = v.toInt()
             ? std::optional{v.toInt() == 2} : std::nullopt;
     }, {tr("継承"), tr("非表示"), tr("表示")}, false, true);
+    addField(tr("補助線の線種"), [this](const auto &g) {
+        const auto value = g.points.at(m_point->currentIndex()).extension.dotted;
+        return value ? 1 + int(*value) : 0;
+    }, [this](auto &g, const auto &v) {
+        g.points.at(m_point->currentIndex()).extension.dotted = v.toInt()
+            ? std::optional{v.toInt() == 2} : std::nullopt;
+    }, {tr("継承"), tr("実線"), tr("点線")}, false, true);
+    auto *autoPosition = new QPushButton(tr("文字を自動配置へ戻す"), this);
+    m_form->addRow(autoPosition);
+    connect(autoPosition, &QPushButton::clicked, this, [this, writeText] {
+        edit([this, writeText](auto &g) {
+            writeText(g).offsetMm = {};
+            if (m_interval->currentIndex() <= 0) for (auto &segment : g.segmentText) segment.offsetMm = {};
+        });
+    });
     for (auto projection : {false, true}) {
         const auto member = projection ? &DimensionExtensionOverride::projectionMm : &DimensionExtensionOverride::gapMm;
         addField(projection ? tr("補助線突出量 (用紙mm)") : tr("補助線開始間隔 (用紙mm)"),
@@ -229,11 +258,14 @@ void DimensionPanel::refresh()
 {
     const auto values = dimensions();
     setVisible(!values.isEmpty());
-    if (values.isEmpty()) return;
+    if (values.isEmpty()) {
+        emit detailHighlighted({}, {}, false);
+        return;
+    }
     m_error->clear();
     const bool single = values.size() == 1;
     m_form->setRowVisible(m_point, single);
-    m_form->setRowVisible(m_interval, single);
+    m_form->setRowVisible(m_interval->parentWidget(), single);
     const auto id = single ? m_selection->selectedIds().front() : QUuid();
     const auto &geometry = values.front();
     const QSignalBlocker pointGuard(m_point), intervalGuard(m_interval);
@@ -246,16 +278,37 @@ void DimensionPanel::refresh()
     if (single) {
         for (std::size_t index = 0; index < geometry.points.size(); ++index)
             m_point->addItem(tr("測定点 %1").arg(index + 1));
-        for (std::size_t index = 0; index < geometry.segmentIds.size(); ++index)
-            m_interval->addItem(tr("区間 %1").arg(index + 1));
+        for (std::size_t index = 0; index < geometry.segmentIds.size(); ++index) {
+            const double distance = dimensionDistance(geometry.axis, geometry.points[index].positionMm,
+                                                       geometry.points[index + 1].positionMm);
+            m_interval->addItem(tr("区間 %1 (%2 mm)").arg(index + 1).arg(distance));
+        }
         m_point->setCurrentIndex(std::min(pointIndex, m_point->count() - 1));
         m_interval->setCurrentIndex(std::min(intervalIndex, m_interval->count() - 1));
         const auto interval = std::max(0, m_interval->currentIndex() - 1);
-        m_summary->setText(tr("%1・%2 mm\n選択中の測定点は%3")
+        const double placement = dimensionLinePosition(geometry.axis, geometry.points.front().positionMm,
+                                                       geometry.points.back().positionMm, geometry.offsetMm);
+        auto projected = [placement, &geometry](QPointF point) {
+            if (geometry.axis == DimensionAxis::Horizontal) point.setY(placement);
+            else point.setX(placement);
+            return point;
+        };
+        const QLineF highlighted = m_interval->currentIndex() == 0 ? QLineF()
+            : QLineF(projected(geometry.points[interval].positionMm), projected(geometry.points[interval + 1].positionMm));
+        emit detailHighlighted(geometry.points.at(m_point->currentIndex()).positionMm, highlighted, true);
+        const auto &point = geometry.points.at(m_point->currentIndex());
+        const auto linked = std::count_if(geometry.points.begin(), geometry.points.end(),
+                                          [](const auto &candidate) { return candidate.reference.has_value(); });
+        const auto state = !linked ? tr("非連動")
+            : std::size_t(linked) == geometry.points.size() ? tr("連動") : tr("部分連動");
+        m_summary->setText(tr("%1・%2 mm・%3\n測定点 %4 (%5, %6) mm")
             .arg(geometry.axis == DimensionAxis::Horizontal ? tr("水平") : tr("垂直"))
             .arg(dimensionDistance(geometry.axis, geometry.points[interval].positionMm, geometry.points[interval + 1].positionMm))
-            .arg(geometry.points.at(m_point->currentIndex()).reference ? tr("連動") : tr("非連動")));
+            .arg(state)
+            .arg(point.reference ? tr("連動") : tr("非連動"))
+            .arg(point.positionMm.x()).arg(point.positionMm.y()));
     } else {
+        emit detailHighlighted({}, {}, false);
         m_summary->setText(tr("%1個の寸法線").arg(values.size()));
     }
     for (const auto &field : m_refreshFields) field(values);

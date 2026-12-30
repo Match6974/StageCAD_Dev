@@ -32,6 +32,8 @@ public:
     /// @brief 情報パレットで選択した多角形の頂点または文字の基準点を画面上に示す。
     /// @param point 用紙中心基準の実寸座標（mm）。
     /// @param visible マーカーを表示するかどうか。
+    /// @brief 測定点と区間を枠表示する。図形や履歴を変更しない。
+    void highlightDimensionDetail(QPointF point, QLineF interval, bool visible);
     void highlightVertex(QPointF point, bool visible);
     /// @brief 図形モデル・シーン・用紙を作り、座標表示と入力処理を接続する。
     /// @param settings 作業領域の縮尺・用紙設定。参照先は呼び出し側が管理する。
@@ -54,7 +56,7 @@ public:
     void setDimensionChain(bool chain);
     /// @brief 次に作成する寸法の図形連動設定を変更する。
     /// @param enabled 同一レイヤーの適格点と連動する場合はtrue。
-    void setDimensionLinking(bool enabled) { m_dimensionLinking = enabled; }
+    void setDimensionLinking(bool enabled);
     /// @brief 選択中のツールまたは文書の履歴を一段復元する。
     /// @param redo trueならやり直し。
     bool restoreHistory(bool redo);
@@ -277,7 +279,6 @@ private:
     bool m_ignoreDrawingRelease = false;
     // m_drawShift: 描画プレビューにShift角度制限を適用する状態。
     bool m_drawShift = false;
-    bool m_dimensionLinking = true; // 新規寸法の連動既定値。既存寸法には影響しない。
     std::optional<QPointF> m_dimensionSnap; // 十字表示の実寸位置。
     bool m_dimensionChain = false; // 縦横寸法ツールの直列モード。
     std::unique_ptr<CadTool> m_drawingTool; // 作図モードの未確定点とプレビューを所有する。
@@ -290,6 +291,8 @@ private:
     // m_moveDelta: ドラッグ中で最後に有効だった移動量（実寸mm）。確定するまでモデルへ反映しない。
     QPointF m_moveDelta;
     // m_selectionMenu: ビューが所有する、図形削除用の右クリックメニュー。
+    std::optional<QPointF> m_dimensionDetailPoint; // 情報パレットが選んだ共有点。
+    QLineF m_dimensionDetailInterval; // 寸法方向へ投影した編集中の区間。
     QMenu *m_selectionMenu;
     QMenu *m_moveLayerMenu; // 右クリック時に移動先の一覧を表示する。
     QList<QUuid> m_movePreviewIds; // 確定表示へ戻すドラッグ候補のUUID。

@@ -83,6 +83,10 @@ public:
     bool editDimensions(const QList<QUuid> &ids, const std::function<void(DimensionGeometry &)> &edit);
     /// @brief 新規寸法だけに使用する表示設定と規格。
     const DimensionGeometry &dimensionDefaults() const { return m_dimensionDefaults; }
+    /// @brief 新規寸法がスナップ点への参照を作成するか返す。
+    bool dimensionLinking() const { return m_dimensionLinking; }
+    /// @brief 既存の連動を維持したまま新規作成用の設定を変える。
+    void setDimensionLinking(bool enabled) { m_dimensionLinking = enabled; }
     void setDimensionDefaults(DimensionFormat format, DimensionPreset preset)
     {
         m_dimensionDefaults.format = std::move(format);
@@ -168,6 +172,7 @@ signals:
     void shapeRemoved(const QUuid &id);
 
 private:
+    bool m_dimensionLinking = true; // 文書の新規作成設定。
     DimensionGeometry m_dimensionDefaults; // 新規寸法の表示設定。測定点と配置は持たない。
     friend class DocumentEditCommand;
     friend class LayerEditCommand;
@@ -191,6 +196,8 @@ private:
     /// @param text 操作を識別する日本語名。
     /// @brief 同一操作の候補を基に連動寸法の変化を差分へ加える。
     bool appendDimensionChanges(std::vector<ShapeChange> &changes) const;
+    /// @brief 作図中に消失・変化した参照は取得済み座標を保持して解除する。
+    void validateNewDimensionReferences(DimensionGeometry &geometry) const;
     bool commit(std::vector<ShapeChange> changes, const QString &text);
     /// @brief 移動候補を全件検証する。無効な対象があればfalseを返す。
     /// @param ids 対象図形UUID。重複は一つにまとめる。

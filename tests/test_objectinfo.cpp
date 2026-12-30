@@ -62,6 +62,44 @@ class ObjectInfoTests : public QObject {
 private slots:
     /// @brief 表示文字列の比較に使う小数点形式を統一する。
     void init() { QLocale::setDefault(QLocale::c()); }
+    /// @brief 寸法だけを選択した一括規格リセットの対象と履歴を確認する。
+    void dimensionAppearanceResetIsOneEdit()
+    {
+        DrawingDocument document;
+        ShapeSelectionModel selection(&document);
+        ObjectInfoPanel panel(&document, &selection);
+        panel.show();
+        DimensionGeometry geometry;
+        geometry.points = {{QUuid::createUuid(), {0,0}}, {QUuid::createUuid(), {20,0}}};
+        geometry.segmentIds = {QUuid::createUuid()};
+        geometry.offsetMm = 5;
+        geometry.format.prefix = QStringLiteral("A");
+        geometry.text.flipped = true;
+        geometry.points.front().extension.visible = false;
+        const auto first = document.addShape(geometry);
+        geometry.preset = DimensionPreset::IsoStyleV1;
+        geometry.format.prefix = QStringLiteral("B");
+        const auto second = document.addShape(geometry);
+        const auto line = document.addShape(QLineF(0, 0, 5, 0));
+        QVERIFY(!first.isNull() && !second.isNull() && !line.isNull());
+        auto *reset = panel.findChild<QPushButton *>("resetDimensionAppearance");
+        QVERIFY(reset);
+        QVERIFY(selection.setSelectedIds({first, line}));
+        QVERIFY(!reset->isVisible());
+        QVERIFY(selection.setSelectedIds({first, second}));
+        QVERIFY(reset->isVisible());
+        reset->click();
+        const auto read = [&document](QUuid id) { return std::get<DimensionGeometry>(document.shape(id)->geometryMm); };
+        QVERIFY(!read(first).text.flipped.has_value());
+        QVERIFY(!read(second).points.front().extension.visible.has_value());
+        QCOMPARE(read(first).format.prefix, QStringLiteral("A"));
+        QCOMPARE(read(second).format.prefix, QStringLiteral("B"));
+        QCOMPARE(read(second).preset, DimensionPreset::IsoStyleV1);
+        QVERIFY(document.undo());
+        QCOMPARE(read(first).text.flipped, std::optional{true});
+        QCOMPARE(read(second).points.front().extension.visible, std::optional{false});
+    }
+
     /// @brief ウィジェットを介さない型付き編集が、精度と1操作1履歴を保つことを検証する。
     void typedPropertiesKeepExactValuesAndHistory()
     {

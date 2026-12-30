@@ -99,6 +99,7 @@ std::optional<DimensionSnap> snapDimensionPoint(const DrawingDocument &document,
     double bestDistanceSquared = 64;
     // best: 同距離の場合に最前面を保持する現在の候補。
     std::optional<DimensionSnap> best;
+    bool bestCanLink = false; // 同一点に重なる候補では同一レイヤーを優先する。
     // it: 文書の描画順を手前から奥へ走査する位置。
     for (auto it = document.drawOrder().rbegin(); it != document.drawOrder().rend(); ++it) {
         // object: 候補図形の正本。非表示・グレイの図形と寸法等を対象から外す。
@@ -116,9 +117,13 @@ std::optional<DimensionSnap> snapDimensionPoint(const DrawingDocument &document,
             const QPointF delta = worldToViewport.map(*point) - cursorPx;
             // distance: 比較に使用する距離の二乗（px²）。
             const double distance = QPointF::dotProduct(delta, delta);
-            if (distance < bestDistanceSquared || (!best && distance == bestDistanceSquared)) {
+            const bool canLink = document.dimensionLinking() && object->layerId() == document.activeLayerId();
+            const bool preferredTie = distance == bestDistanceSquared
+                && (!best || (*point == best->positionMm && canLink && !bestCanLink));
+            if (distance < bestDistanceSquared || preferredTie) {
                 bestDistanceSquared = distance;
                 best = DimensionSnap{*point, reference};
+                bestCanLink = canLink;
             }
         }
     }

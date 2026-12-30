@@ -19,8 +19,12 @@ class QComboBox;
 /// @brief 寸法だけの選択に対し、変更した項目を個別に文書へ渡す。
 class DimensionPanel : public QGroupBox
 {
+    Q_OBJECT
 public:
     DimensionPanel(DrawingDocument *document, ShapeSelectionModel *selection, QWidget *parent);
+signals:
+    /// @brief 情報パレット内で編集中の測定点と区間を図面に表示する。
+    void detailHighlighted(QPointF point, QLineF interval, bool visible);
 private:
     using Read = std::function<QVariant(const DimensionGeometry &)>;
     using Write = std::function<void(DimensionGeometry &, const QVariant &)>;

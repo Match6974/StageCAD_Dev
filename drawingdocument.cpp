@@ -502,6 +502,18 @@ bool DrawingDocument::commit(std::vector<ShapeChange> changes, const QString &te
     return true;
 }
 
+/// @copydoc DrawingDocument::validateNewDimensionReferences
+void DrawingDocument::validateNewDimensionReferences(DimensionGeometry &geometry) const
+{
+    for (auto &point : geometry.points) {
+        if (!point.reference) continue;
+        const auto *target = findObject(point.reference->shapeId);
+        const auto location = target && target->layerId() == m_activeLayerId
+            ? resolveDimensionReference(target->snapshot(), *point.reference) : std::nullopt;
+        if (!location || !samePoint(*location, point.positionMm)) point.reference.reset();
+    }
+}
+
 /// @copydoc DrawingDocument::shapes
 QList<ShapeData> DrawingDocument::shapes() const
 {
@@ -546,6 +558,7 @@ QUuid DrawingDocument::addShape(ShapeGeometry geometryMm)
         std::vector<QPointF> points;
         for (const auto &point : dimension->points) points.push_back(point.positionMm);
         if (!canCreateDimension(dimension->axis, points)) return {};
+        validateNewDimensionReferences(*dimension);
         updateDimensionExtensionSigns(*dimension);
     }
     if (findObject(data.id) || !validShape(data)) return {};
@@ -581,6 +594,7 @@ QUuid DrawingDocument::addDimensionChain(const DimensionGeometry &geometry)
         prefix.points.resize(count);
         prefix.segmentIds.resize(count - 1);
         prefix.offsetMm = placement - dimensionLinePosition(geometry.axis, points.front(), points[count - 1], 0);
+        validateNewDimensionReferences(prefix);
         updateDimensionExtensionSigns(prefix);
         // data: 確定前の縮尺・座標検証に渡す値。
         ShapeData data{id, std::move(prefix), {}};
