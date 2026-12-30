@@ -6,6 +6,7 @@
 #ifndef SHAPEDATA_H
 #define SHAPEDATA_H
 
+#include "dimensiongeometry.h"
 #include <QLineF>
 #include <QPainterPath>
 #include <QPolygonF>
@@ -17,7 +18,7 @@
 
 // Document IDs identify instances; they are unrelated to feature.csv IDs.
 /// @brief 図形データに格納された形状の種類。CSVの機能IDとは別の分類。
-enum class ShapeKind { /* 直線の形状・描画。 */ Line, /* 四角形の形状・描画。 */ Rectangle, /* 円・開いた円弧の形状・描画。 */ Circle, /* 頂点列による多角形の形状・描画。 */ Polygon, /* 背景を持たない横書き文字。 */ Text };
+enum class ShapeKind { /* 直線の形状・描画。 */ Line, /* 四角形の形状・描画。 */ Rectangle, /* 円・開いた円弧の形状・描画。 */ Circle, /* 頂点列による多角形の形状・描画。 */ Polygon, /* 背景を持たない横書き文字。 */ Text, /* 縦横寸法。 */ Dimension };
 /// @brief 円・開いた円弧の中心と半径（実寸mm）、開始角・円弧角（度）を保持する。
 struct CircleGeometry {
     // centerMm: 中心の実寸座標（mm）。
@@ -51,7 +52,7 @@ struct TextGeometry {
 
 };
 /// @brief 図形と文字の形状を値として保持する。
-using ShapeGeometry = std::variant<QLineF, QRectF, CircleGeometry, QPolygonF, TextGeometry>;
+using ShapeGeometry = std::variant<QLineF, QRectF, CircleGeometry, QPolygonF, TextGeometry, DimensionGeometry>;
 
 // 形状と配置は実寸mm。縮尺・表示倍率を含めず、頂点順と明示的な開閉状態を保持する。
 /// @brief 既存UI・編集候補・履歴用の暫定値。確定図形は文書内のCadObjectが保持する。

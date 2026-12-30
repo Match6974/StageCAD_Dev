@@ -16,6 +16,7 @@ struct ToolInput
 {
     QPointF pointMm; // 指定点の実寸座標（mm）。
     bool constrainLine = false; // 直線の角度を制限する入力。
+    QTransform worldToViewport; // 実寸から画面pxへの変換。
 };
 
 /// @brief 点入力の結果。文書への登録や文字入力は呼び出し側が実行する。
@@ -45,8 +46,11 @@ public:
     /// @brief 未確定カーソル位置を更新する。
     /// @param point 実寸mmの点。プレビューを消す場合は空。
     void setHover(std::optional<QPointF> point);
+    /// @brief カーソル位置に応じて配置の候補を更新する。
+    /// @param input カーソルの実寸座標と画面変換。
+    virtual void pointerMoved(ToolInput input);
     /// @brief 未確定の点とカーソル位置を破棄する。
-    void cancel();
+    virtual void cancel();
     /// @brief 直前の頂点を取り消す。作図中の多角形だけで呼ぶ。
     void removeLastPoint();
     /// @brief 多角形を閉じるための有効な候補を取得する。

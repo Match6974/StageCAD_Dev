@@ -135,6 +135,81 @@ class PolygonTool final : public CadTool
     }
 };
 
+/// @brief 測定二点と配置の三段階で標準寸法の候補を生成する。
+class DimensionTool final : public CadTool
+{
+    /// @copydoc CadTool::submit
+    DraftResult submit(ToolInput input) override
+    {
+        if (points().size() < 2) {
+            if (!points().isEmpty()
+                && !dimensionDirection(points().first(), input.pointMm, {})) {
+                return {DraftResult::Status::InvalidPoint, {}};
+            }
+            appendPoint(input.pointMm);
+            m_axis.reset();
+            return {DraftResult::Status::Staged, {}};
+        }
+        pointerMoved(input);
+        // data: 確定方向と実寸配置を持つ寸法候補。
+        auto data = geometry();
+        if (!data || !canCreateDimension(data->axis, {points().first(), points().last()})) {
+            return {DraftResult::Status::InvalidPoint, {}};
+        }
+        // point: 文書へ登録する測定点ごとに安定IDを発行する。
+        for (auto &point : data->points) point.id = QUuid::createUuid();
+        data->segmentIds.push_back(QUuid::createUuid());
+        return {DraftResult::Status::Ready, std::move(*data)};
+    }
+
+    /// @copydoc CadTool::pointerMoved
+    void pointerMoved(ToolInput input) override
+    {
+        CadTool::pointerMoved(input);
+        if (points().size() != 2 || !hover()) return;
+        // midpoint: 両測定点の中点（実寸mm）。
+        const QPointF midpoint = (points().first() + points().last()) / 2;
+        // relativePx: 方向判定に使う中点とカーソルの画面距離成分。
+        const QPointF relativePx = input.worldToViewport.map(input.pointMm)
+            - input.worldToViewport.map(midpoint);
+        m_axis = dimensionDirection(points().first(), points().last(), relativePx, m_axis);
+    }
+
+    /// @copydoc CadTool::cancel
+    void cancel() override
+    {
+        CadTool::cancel();
+        m_axis.reset();
+    }
+
+    /// @copydoc CadTool::preview
+    std::optional<ShapeGeometry> preview(bool constrainLine) const override
+    {
+        Q_UNUSED(constrainLine);
+        // data: 未確定のためIDを発行しない描画候補。
+        auto data = geometry();
+        return data ? std::optional<ShapeGeometry>(std::move(*data)) : std::nullopt;
+    }
+
+    /// @brief 現在のカーソル位置を基に共有オフセットを計算する。
+    std::optional<DimensionGeometry> geometry() const
+    {
+        if (!m_axis || !hover() || points().size() != 2) return std::nullopt;
+        // first/last: 入力順で保持した測定点（実寸mm）。
+        const QPointF first = points().first(), last = points().last();
+        // placement: カーソルが指定する絶対配置（実寸mm）。
+        const double placement = *m_axis == DimensionAxis::Horizontal ? hover()->y() : hover()->x();
+        // result: 配置を相対オフセットに分離した寸法候補。
+        DimensionGeometry result;
+        result.axis = *m_axis;
+        result.points = {{{}, first}, {{}, last}};
+        result.offsetMm = placement - dimensionLinePosition(*m_axis, first, last, 0);
+        return result;
+    }
+
+    std::optional<DimensionAxis> m_axis; // 配置プレビューで最後に選んだ方向。
+};
+
 /// @brief 文字入力を開始する基準点を受け付ける。
 class TextTool final : public CadTool
 {
@@ -150,6 +225,12 @@ class TextTool final : public CadTool
 
 /// @copydoc CadTool::setHover
 void CadTool::setHover(std::optional<QPointF> point) { m_hover = point; }
+
+/// @copydoc CadTool::pointerMoved
+void CadTool::pointerMoved(ToolInput input)
+{
+    setHover(ShapeData::validPoint(input.pointMm) ? std::optional<QPointF>(input.pointMm) : std::nullopt);
+}
 
 /// @copydoc CadTool::cancel
 void CadTool::cancel()
@@ -191,6 +272,7 @@ std::unique_ptr<CadTool> makeCadTool(DrawingTool tool)
     case DrawingTool::Rectangle: return std::make_unique<RectangleTool>();
     case DrawingTool::Circle: return std::make_unique<CircleTool>();
     case DrawingTool::Polygon: return std::make_unique<PolygonTool>();
+    case DrawingTool::Dimension: return std::make_unique<DimensionTool>();
     case DrawingTool::Text: return std::make_unique<TextTool>();
     default: return nullptr;
     }

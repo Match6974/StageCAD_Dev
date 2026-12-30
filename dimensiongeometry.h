@@ -6,6 +6,8 @@
 #define DIMENSIONGEOMETRY_H
 
 #include <QLineF>
+#include <QUuid>
+#include <QPainterPath>
 #include <QString>
 #include <vector>
 #include <optional>
@@ -26,6 +28,38 @@ struct DimensionFormat
     QString suffix; // 数値または単位の後に付ける文字列。
     QString note; // 数値とは独立した注記。
 };
+
+/// @brief 寸法内で識別できる測定点。
+struct DimensionPoint
+{
+    QUuid id; // 点の安定した識別子。
+    QPointF positionMm; // 配置移動量を加える前の測定点（実寸mm）。
+    int extensionSign = 0; // 一致時に使用する直前の補助線方向。未設定は0。
+};
+
+/// @brief 標準・直列寸法で共有する確定状態。
+struct DimensionGeometry
+{
+    DimensionAxis axis = DimensionAxis::Horizontal; // 確定後に維持する測定方向。
+    std::vector<DimensionPoint> points; // 入力順で保持する共有測定点。
+    std::vector<QUuid> segmentIds; // 隣接する測定点間の安定した区間ID。
+    double offsetMm = 0; // 最初と最後の点の中点からの符号付き実寸mm。
+    DimensionFormat format; // 全区間で共通の表示設定。
+};
+
+/// @brief 履歴用に測定点・区間・配置・表示設定を比較する。
+/// @param first 変更前の状態。
+/// @param second 変更後の状態。
+bool operator==(const DimensionGeometry &first, const DimensionGeometry &second);
+
+/// @brief 現在の配置と測定点の関係から補助線の有効方向を記録する。
+/// @param geometry 配置・測定点を確定した寸法候補。
+void updateDimensionExtensionSigns(DimensionGeometry &geometry);
+
+/// @brief 実寸座標で描画・ヒット判定に使う寸法パスを作る。
+/// @param geometry 配置前の寸法形状。
+/// @param scale 用紙mmから実寸mmへの換算倍率。
+QPainterPath dimensionPath(const DimensionGeometry &geometry, double scale);
 
 /// @brief 描画時に組み立てる文字ブロック。
 struct DimensionLabel

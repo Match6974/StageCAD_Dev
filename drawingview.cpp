@@ -180,7 +180,8 @@ bool DrawingView::setActiveTool(DrawingTool tool)
 {
     if (m_picking || (tool != DrawingTool::Selection && tool != DrawingTool::Pan
         && tool != DrawingTool::Line && tool != DrawingTool::Rectangle
-        && tool != DrawingTool::Circle && tool != DrawingTool::Polygon && tool != DrawingTool::Text)) return false;
+        && tool != DrawingTool::Circle && tool != DrawingTool::Polygon && tool != DrawingTool::Text
+        && tool != DrawingTool::Dimension)) return false;
     if (m_activeTool != tool) {
         endShapeMove(false); m_selectionMenu->hide();
         cancelDrawing();
@@ -209,6 +210,11 @@ QString DrawingView::drawingHint() const
         return tr("クリックで選択、Shiftで追加・解除。選択図形をドラッグで移動、Delか右クリックで削除、Escで解除します。");
     if (m_activeTool == DrawingTool::Pan) return tr("左ドラッグで画面を移動します。");
     if (m_activeTool == DrawingTool::Text) return tr("文字の基準点（Alignment Point）を指定してください。横書きで入力します。");
+    if (m_activeTool == DrawingTool::Dimension) {
+        if (draftPointCount() == 0) return tr("寸法の測定始点を指定してください。");
+        if (draftPointCount() == 1) return tr("寸法の測定終点を指定してください。");
+        return tr("寸法線の配置位置を指定してください。Escで中止します。");
+    }
     if (m_activeTool == DrawingTool::Polygon)
         return draftPointCount() == 0 ? tr("最初の頂点を指定してください。")
             : tr("頂点を追加します。始点か終点のダブルクリックで完了。Delで1点戻り、Escで中止します。");
@@ -264,7 +270,7 @@ bool DrawingView::submitDrawingPoint(QPointF point, bool constrainLine)
         return false;
     }
     // result: ツールから返る登録候補・未確定状態・拒否理由。
-    const auto result = m_drawingTool->submit({point, constrainLine});
+    const auto result = m_drawingTool->submit({point, constrainLine, viewportTransform()});
     switch (result.status) {
     case DraftResult::Status::Staged:
         notifyDrawingState();
@@ -404,6 +410,11 @@ bool DrawingView::deleteSelectedShapes()
 /// @param event Qtから渡された入力または画面更新のイベント。
 void DrawingView::contextMenuEvent(QContextMenuEvent *event)
 {
+    if (m_activeTool == DrawingTool::Dimension && draftPointCount() != 0) {
+        cancelDrawing();
+        event->accept();
+        return;
+    }
     if (!m_drawingEnabled || m_picking || m_panning || m_activeTool != DrawingTool::Selection) {
         event->accept(); return;
     }
@@ -577,7 +588,7 @@ void DrawingView::mouseMoveEvent(QMouseEvent *event)
     } else if (m_drawingEnabled && m_document->canCreateShape() && isDrawingTool()) {
         if (m_drawPressed && (event->pos() - m_pressPosition).manhattanLength() >= QApplication::startDragDistance())
             m_dragged = true;
-        m_drawingTool->setHover(validPoint(point) ? std::optional<QPointF>(point) : std::nullopt);
+        m_drawingTool->pointerMoved({point, event->modifiers().testFlag(Qt::ShiftModifier), viewportTransform()});
         m_drawShift = event->modifiers().testFlag(Qt::ShiftModifier);
         viewport()->update();
     }
@@ -842,6 +853,12 @@ void DrawingView::drawForeground(QPainter *painter, const QRectF &)
             else if (const auto *rectangle = std::get_if<QRectF>(&*geometry)) painter->drawRect(*rectangle);
             else if (const auto *circle = std::get_if<CircleGeometry>(&*geometry))
                 painter->drawEllipse(circle->centerMm, circle->radiusMm, circle->radiusMm);
+            else if (const auto *dimension = std::get_if<DimensionGeometry>(&*geometry)) {
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(QColor("#1768b3"));
+                painter->drawPath(dimensionPath(*dimension, m_settings->scaleDenominator()));
+                painter->setPen(draftPen);
+            }
         }
         painter->setBrush(QColor("#1768b3"));
         // marker: マーカーを一定の画面サイズに保つための実寸mm半径。

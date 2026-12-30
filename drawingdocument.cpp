@@ -55,6 +55,9 @@ bool sameShape(const ShapeData &a,const ShapeData &b)
             && text->pointSizePt == other.pointSizePt && text->unitPath == other.unitPath && text->unitBounds == other.unitBounds
             && samePoint(text->anchorMm+a.positionMm,other.anchorMm+b.positionMm);
     }
+    if (const auto *dimension = std::get_if<DimensionGeometry>(&a.geometryMm)) {
+        return samePoint(a.positionMm, b.positionMm) && *dimension == std::get<DimensionGeometry>(b.geometryMm);
+    }
     // points: 第1のローカル頂点列。other: 同じ順序で比較する第2の頂点列。
     const auto &points = std::get<QPolygonF>(a.geometryMm), &other = std::get<QPolygonF>(b.geometryMm);
     if (points.size() != other.size()) return false;
@@ -353,16 +356,16 @@ bool DrawingDocument::setLayerScale(const QUuid &id,double denominator,bool scal
     for (const QUuid &objectId : m_drawOrder) {
         // object: 現在の文字候補。図形の正本は確定まで更新しない。
         const auto *object = findObject(objectId);
-        if (object->layerId() != id || object->kind() != ShapeKind::Text) {
+        if (object->layerId() != id || (object->kind() != ShapeKind::Text && object->kind() != ShapeKind::Dimension)) {
             continue;
         }
         // candidate: 字形キャッシュを維持したまま縮尺を検証する独立複製。
         auto candidate = object->clone();
-        static_cast<TextObject &>(*candidate).scalePointSize(ratio);
+        if (candidate->kind() == ShapeKind::Text) static_cast<TextObject &>(*candidate).scalePointSize(ratio);
         if (!candidate->isValid(denominator)) {
             return false;
         }
-        if (scaleText) {
+        if (scaleText && candidate->kind() == ShapeKind::Text) {
             changed.append(object->id());
             replacements.push_back(std::move(candidate));
         }
@@ -496,6 +499,13 @@ QUuid DrawingDocument::addShape(ShapeGeometry geometryMm)
     if (m_mutating || !canCreateShape()) return {};
     // data: 検証・追加・表示同期に使う図形データ。
     ShapeData data{QUuid::createUuid(), std::move(geometryMm), {}}; data.layerId = m_activeLayerId;
+    if (auto *dimension = std::get_if<DimensionGeometry>(&data.geometryMm)) {
+        // points: 新規寸法で区間の退化や逆行を検証する点列。
+        std::vector<QPointF> points;
+        for (const auto &point : dimension->points) points.push_back(point.positionMm);
+        if (!canCreateDimension(dimension->axis, points)) return {};
+        updateDimensionExtensionSigns(*dimension);
+    }
     if (findObject(data.id) || !validShape(data)) return {};
     // changes: 新規図形の独立状態と末尾の描画位置。
     std::vector<ShapeChange> changes;

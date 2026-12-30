@@ -56,7 +56,7 @@ const std::array<ToolEntry, 10> tools = {{
     {DrawingTool::Join, "141401", QT_TRANSLATE_NOOP("ToolPalette", "結合／合成ツール"),
         QT_TRANSLATE_NOOP("ToolPalette", "結合・合成"), "", false},
     {DrawingTool::Dimension, "141901", QT_TRANSLATE_NOOP("ToolPalette", "縦横寸法ツール"),
-        QT_TRANSLATE_NOOP("ToolPalette", "縦横寸法"), "", false},
+        QT_TRANSLATE_NOOP("ToolPalette", "縦横寸法"), QT_TRANSLATE_NOOP("ToolPalette", "標準寸法"), true},
     {DrawingTool::Text, "142001", QT_TRANSLATE_NOOP("ToolPalette", "文字ツール"),
         QT_TRANSLATE_NOOP("ToolPalette", "文字"), QT_TRANSLATE_NOOP("ToolPalette", "横書き"), true}
 }};

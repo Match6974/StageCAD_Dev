@@ -108,7 +108,7 @@ private slots:
         QTest::mouseClick(button(&palette, DrawingTool::Selection), Qt::LeftButton);
         QCOMPARE(changed.count(), 6);
         // future: 未対応で無効になっていることを確認する後続ツール。
-        for (DrawingTool future : {DrawingTool::Reshape, DrawingTool::Join, DrawingTool::Dimension}) {
+        for (DrawingTool future : {DrawingTool::Reshape, DrawingTool::Join}) {
             QVERIFY(!palette.toolAction(future)->isEnabled());
             QVERIFY(!palette.setCurrentTool(future));
             palette.toolAction(future)->trigger();

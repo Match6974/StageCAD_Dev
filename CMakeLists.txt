@@ -14,6 +14,10 @@ qt_standard_project_setup()
 set(STAGECAD_GEOMETRY_SOURCES
     dimensiongeometry.h
     dimensiongeometry.cpp
+    dimensionobject.h
+    dimensionobject.cpp
+    textlayout.h
+    textlayout.cpp
     cadobject.h
     cadobject.cpp
     lineobject.h
@@ -34,8 +38,6 @@ set(STAGECAD_GEOMETRY_SOURCES
 set(STAGECAD_SOURCES
     textalignmenteditor.h
     textalignmenteditor.cpp
-    textlayout.h
-    textlayout.cpp
     texteditdialog.h
     texteditdialog.cpp
     drawinglayer.h
@@ -167,7 +169,7 @@ if(BUILD_TESTING)
     set_tests_properties(stagecad_selection_tests PROPERTIES TIMEOUT 30)
 
     # 情報表示はPDFに依存せず、図形と選択モデルの読み取りだけで検証する。
-    qt_add_executable(stagecad_objectinfo_tests tests/test_objectinfo.cpp textalignmenteditor.cpp textalignmenteditor.h texteditdialog.cpp texteditdialog.h textlayout.cpp textlayout.h
+    qt_add_executable(stagecad_objectinfo_tests tests/test_objectinfo.cpp textalignmenteditor.cpp textalignmenteditor.h texteditdialog.cpp texteditdialog.h
         objectproperties.cpp objectproperties.h objectinfopanel.cpp objectinfopanel.h rectangleanchorselector.cpp rectangleanchorselector.h
         shapeselectionmodel.cpp shapeselectionmodel.h
         ${STAGECAD_GEOMETRY_SOURCES} drawingdocument.cpp drawingdocument.h)

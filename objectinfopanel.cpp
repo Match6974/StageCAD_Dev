@@ -271,6 +271,9 @@ void ObjectInfoPanel::refresh()
     case ShapeKind::Line:
         m_summary->setText(tr("直線"));
         break;
+    case ShapeKind::Dimension:
+        m_summary->setText(tr("寸法線"));
+        break;
     case ShapeKind::Text: {
         // text: 要約と揃えコントロールに表示する現在の文字。
         const auto &text = std::get<TextGeometry>(single->geometryMm);

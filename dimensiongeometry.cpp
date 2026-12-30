@@ -116,3 +116,38 @@ DimensionLabel formatDimension(double distanceMm, const DimensionFormat &format)
     if (!format.suffix.isEmpty()) value += QLatin1Char(' ') + format.suffix;
     return {value, format.note};
 }
+
+/// @copydoc operator==
+bool operator==(const DimensionGeometry &first, const DimensionGeometry &second)
+{
+    if (first.axis != second.axis || first.offsetMm != second.offsetMm
+        || first.segmentIds != second.segmentIds || first.points.size() != second.points.size()) return false;
+    // index: 安定した点IDと座標を入力順に比較する位置。
+    for (std::size_t index = 0; index < first.points.size(); ++index) {
+        // a/b: 同じ番号の測定点と描画方向。
+        const auto &a = first.points[index];
+        const auto &b = second.points[index];
+        if (a.id != b.id || a.positionMm.x() != b.positionMm.x()
+            || a.positionMm.y() != b.positionMm.y() || a.extensionSign != b.extensionSign) return false;
+    }
+    // a/b: 比較する二つの表示設定。
+    const auto &a = first.format;
+    const auto &b = second.format;
+    return a.unit == b.unit && a.decimals == b.decimals && a.showUnit == b.showUnit
+        && a.showValue == b.showValue && a.prefix == b.prefix && a.suffix == b.suffix && a.note == b.note;
+}
+
+/// @copydoc updateDimensionExtensionSigns
+void updateDimensionExtensionSigns(DimensionGeometry &geometry)
+{
+    if (geometry.points.size() < 2) return;
+    // line: 現在の寸法線の配置座標（実寸mm）。
+    const double line = dimensionLinePosition(geometry.axis, geometry.points.front().positionMm,
+                                             geometry.points.back().positionMm, geometry.offsetMm);
+    // point: 補助線方向が一致時に復元される測定点。
+    for (auto &point : geometry.points) {
+        // delta: 寸法線までの符号付き距離（実寸mm）。
+        const double delta = line - across(geometry.axis, point.positionMm);
+        if (delta != 0) point.extensionSign = delta < 0 ? -1 : 1;
+    }
+}

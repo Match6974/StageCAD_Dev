@@ -935,6 +935,38 @@ private slots:
         QCOMPARE(view.shapeId(lineItem), line); QCOMPARE(document->shape(line)->positionMm, QPointF(5.25,10.125));
         QCOMPARE(document->shapes().size(), 1);
     }
+    /// @brief 標準寸法の三点作図・キャンセル・文書復元を検証する。
+    void standardDimensionCreationAndUndo()
+    {
+        // settings/view: 作図に使用する文書付きビュー。
+        DrawingSettings settings;
+        DrawingView view(&settings);
+        QVERIFY(view.setActiveTool(DrawingTool::Dimension));
+        QVERIFY(view.submitDrawingPoint({0, 0}));
+        QVERIFY(!view.submitDrawingPoint({0, 0}));
+        QVERIFY(view.submitDrawingPoint({30, 0}));
+        QVERIFY(view.document()->shapes().isEmpty());
+        QTest::keyClick(&view, Qt::Key_Escape);
+        QVERIFY(!view.document()->canUndo());
+        QCOMPARE(view.draftPointCount(), 0);
+
+        QVERIFY(view.submitDrawingPoint({0, 0}));
+        QVERIFY(view.submitDrawingPoint({30, 0}));
+        QVERIFY(view.submitDrawingPoint({15, 20}));
+        QCOMPARE(view.shapeItems().size(), 1);
+        // shape: 三点入力から確定した寸法と配置。
+        const auto shape = view.document()->shapes().first();
+        // data: 復元時に同一状態であるべき寸法データ。
+        const auto data = std::get<DimensionGeometry>(shape.geometryMm);
+        QCOMPARE(data.axis, DimensionAxis::Horizontal);
+        QCOMPARE(data.offsetMm, 20.0);
+        QVERIFY(view.document()->undo());
+        QVERIFY(view.shapeItems().isEmpty());
+        QVERIFY(view.document()->redo());
+        QCOMPARE(view.shapeId(view.shapeItems().first()), shape.id);
+        QVERIFY(std::get<DimensionGeometry>(view.document()->shape(shape.id)->geometryMm) == data);
+    }
+
     /// @brief 外部文書の複数変更が一括通知され、個別通知前にシーンへ反映されることを検証する。
     void batchSceneSyncPreservesOrderAndItemIdentity()
     {

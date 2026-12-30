@@ -68,6 +68,7 @@ QList<NumericProperty> PropertyProvider::values(const ShapeData &shape, Property
         }
         return values;
     }
+    case ShapeKind::Dimension: return {};
     case ShapeKind::Text: {
         // anchor: 文字の揃えで決まる配置済みの実寸点。
         const QPointF anchor = std::get<TextGeometry>(shape.geometryMm).anchorMm + offset;
@@ -81,6 +82,7 @@ QList<NumericProperty> PropertyProvider::values(const ShapeData &shape, Property
 PropertyEditResult PropertyEditor::apply(DrawingDocument &document, const ShapeData &shape,
                                          PropertyId id, double value, PropertyContext context)
 {
+    if (shape.kind() == ShapeKind::Dimension) return PropertyEditResult::Unsupported;
     if (!std::isfinite(value)) return PropertyEditResult::InvalidShape;
     if (shape.kind() != ShapeKind::Line) {
         // next: 未編集属性・精度・UUIDを保つ更新候補。失敗時は文書に渡さない。

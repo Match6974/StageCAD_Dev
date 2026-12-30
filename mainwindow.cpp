@@ -548,6 +548,7 @@ void MainWindow::updateSelectionDisplay()
     case ShapeKind::Rectangle: name = tr("四角"); break;
     case ShapeKind::Circle: name = tr("円"); break;
     case ShapeKind::Polygon: name = tr("多角形"); break;
+    case ShapeKind::Dimension: name = tr("寸法線"); break;
     case ShapeKind::Text: name = tr("文字"); break;
     }
     m_selectionStatus->setText(tr("選択: %1（1個）").arg(name));

@@ -5,6 +5,7 @@
 
 #include "shapedata.h"
 #include "circleobject.h"
+#include "dimensionobject.h"
 #include "lineobject.h"
 #include "polygonobject.h"
 #include "rectangleobject.h"
@@ -34,6 +35,7 @@ auto dispatchObject(ShapeKind kind, Operation operation)
     case ShapeKind::Rectangle: return operation(static_cast<RectangleObject *>(nullptr));
     case ShapeKind::Circle: return operation(static_cast<CircleObject *>(nullptr));
     case ShapeKind::Polygon: return operation(static_cast<PolygonObject *>(nullptr));
+    case ShapeKind::Dimension: return operation(static_cast<DimensionObject *>(nullptr));
     case ShapeKind::Text: return operation(static_cast<TextObject *>(nullptr));
     }
     Q_UNREACHABLE();
@@ -58,6 +60,7 @@ ShapeKind ShapeData::kind() const
     if (std::holds_alternative<QRectF>(geometryMm)) return ShapeKind::Rectangle;
     if (std::holds_alternative<CircleGeometry>(geometryMm)) return ShapeKind::Circle;
     if (std::holds_alternative<TextGeometry>(geometryMm)) return ShapeKind::Text;
+    if (std::holds_alternative<DimensionGeometry>(geometryMm)) return ShapeKind::Dimension;
     return ShapeKind::Polygon;
 }
 
@@ -103,7 +106,7 @@ QRectF ShapeData::boundsMm(double textModelScale) const {
     if (kind() == ShapeKind::Text) {
         return TextObject(*this).boundingRect(textModelScale);
     }
-    return localPath().boundingRect().translated(positionMm);
+    return localPath(textModelScale).boundingRect().translated(positionMm);
 }
 
 /// @brief 座標の各成分が有限で、実寸mmの許容範囲内にあるかを返す。

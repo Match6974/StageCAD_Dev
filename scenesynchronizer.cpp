@@ -100,7 +100,7 @@ void SceneSynchronizer::updateLayers()
         // owner: 所属レイヤー。文字の換算に縮尺を使用する。
         const auto owner = m_document.layer(object->layerId());
         // textScale: 現在の文字換算用縮尺分母。文字以外は比較しない。
-        const double textScale = object->kind() == ShapeKind::Text && owner ? owner->scaleDenominator : 0;
+        const double textScale = (object->kind() == ShapeKind::Text || object->kind() == ShapeKind::Dimension) && owner ? owner->scaleDenominator : 0;
         if (previous.item && (previous.visibility != m_document.effectiveLayerVisibility(object->layerId())
                              || previous.textScale != textScale)) {
             sync(id);
@@ -219,8 +219,9 @@ bool SceneSynchronizer::sync(const QUuid &id)
         static_cast<OpenShapeItem<QGraphicsEllipseItem>*>(item)->setOpenPath(data->localPath(),!data->isFilled());
         break;
     }
+    case ShapeKind::Dimension:
     case ShapeKind::Text:
-        tool = DrawingTool::Text;
+        tool = data->kind() == ShapeKind::Dimension ? DrawingTool::Dimension : DrawingTool::Text;
         if (!item) item = m_scene.addPath({});
         qgraphicsitem_cast<QGraphicsPathItem*>(item)->setPath(m_document.shapePath(*data));
         break;
@@ -244,7 +245,7 @@ bool SceneSynchronizer::sync(const QUuid &id)
     // brush: 通常の面表示または参照用の薄いグレイ塗り。
     QBrush brush = shapeBrush();
     if (visibility == LayerVisibility::Gray) { pen.setColor(QColor("#999999")); brush = QColor(160,160,160,35); }
-    if (data->kind() == ShapeKind::Text) {
+    if (data->kind() == ShapeKind::Text || data->kind() == ShapeKind::Dimension) {
         auto *text = qgraphicsitem_cast<QGraphicsPathItem*>(item); // 字形のみ塗る。行ボックスの背景は描かない。
         text->setPen(Qt::NoPen); text->setBrush(pen.color());
     }
@@ -261,6 +262,6 @@ bool SceneSynchronizer::sync(const QUuid &id)
         if (data->kind() == ShapeKind::Text) m_textIds.insert(id);
     }
     m_entries.insert(id, {item, m_document.shapeBounds(*data), visibility,
-                         tool == DrawingTool::Text && owner ? owner->scaleDenominator : 0});
+                         (tool == DrawingTool::Text || tool == DrawingTool::Dimension) && owner ? owner->scaleDenominator : 0});
     return added;
 }
