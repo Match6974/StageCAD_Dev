@@ -107,6 +107,7 @@ DrawingView::DrawingView(DrawingSettings *settings, QWidget *parent, DrawingDocu
         refreshSceneView();
     });
     m_selectionMenu = new QMenu(this); m_selectionMenu->setObjectName("shapeSelectionMenu");
+    m_moveLayerMenu = nullptr;
     // remove: 右クリックメニューの削除アクション。親メニューが所有する。
     auto *remove = m_selectionMenu->addAction(tr("削除")); remove->setObjectName("deleteSelectedShapesAction");
     // コールバック: 削除メニューの選択を、編集可否を検証する共通削除処理へ渡す。
@@ -435,6 +436,10 @@ void DrawingView::endShapeMove(bool commit)
     const bool wasMoving = m_movingShapes;
     // Clear interaction state before document signals can call back into the view.
     m_moveOrigins.clear(); m_moveDelta = {}; m_selectionPressed = false; m_movingShapes = false;
+    if (!m_movePreviewIds.isEmpty()) {
+        m_sceneSync->apply(m_movePreviewIds, {});
+        m_movePreviewIds.clear();
+    }
     // committed: ドラッグの移動量をモデルへ正常に確定できたかどうか。
     bool committed = false;
     if (commit && wasMoving) {
@@ -518,6 +523,16 @@ void DrawingView::contextMenuEvent(QContextMenuEvent *event)
             });
         });
     }
+    if (!m_moveLayerMenu) m_moveLayerMenu = m_selectionMenu->addMenu(tr("レイヤーへ移動"));
+    m_moveLayerMenu->clear();
+    for (const auto &layer : m_document->layers()) {
+        auto *destination = m_moveLayerMenu->addAction(layer.name);
+        connect(destination, &QAction::triggered, this, [this, ids, target = layer.id] {
+            if (!m_document->moveShapesToLayer(ids, target))
+                emit drawingHintChanged(tr("選択した図形をそのレイヤーへ移動できません。"));
+        });
+    }
+    m_moveLayerMenu->setEnabled(!ids.isEmpty() && m_document->layers().size() > 1);
     m_selectionMenu->popup(event->globalPos()); event->accept();
 }
 
@@ -665,10 +680,13 @@ void DrawingView::mouseMoveEvent(QMouseEvent *event)
         QList<QUuid> ids;
         // origin: 移動前の表示アイテムと配置移動量の組。
         for (const auto &origin : m_moveOrigins) ids.append(shapeId(origin.first));
-        if (m_document->canTranslateShapes(ids, delta)) {
+        if (const auto preview = m_document->translationPreview(ids, delta)) {
             m_moveDelta = delta;
-            // origin: 移動前の表示アイテムと配置移動量の組。
-            for (const auto &origin : m_moveOrigins) origin.first->setPos(origin.second + delta);
+            if (!m_movePreviewIds.isEmpty()) m_sceneSync->apply(m_movePreviewIds, {});
+            m_movePreviewIds.clear();
+            for (const auto &data : *preview) {
+                if (m_sceneSync->preview(data)) m_movePreviewIds.append(data.id);
+            }
         }
         else emit drawingHintChanged(tr("移動後の座標は±10000000mm以内にしてください。"));
         viewport()->update(); event->accept(); return;

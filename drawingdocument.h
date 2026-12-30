@@ -54,6 +54,10 @@ public:
     /// @param ids 操作対象の図形UUID一覧。重複は一括操作でまとめて扱う。
     /// @param deltaMm 図形全体へ加える移動量（実寸mm）。
     bool translateShapes(const QList<QUuid> &ids, QPointF deltaMm);
+    /// @brief ドラッグ中の候補を取得する。確定時と同じ連動計算を通す。
+    std::optional<QList<ShapeData>> translationPreview(const QList<QUuid> &ids, QPointF deltaMm) const;
+    /// @brief 所属レイヤーを一括変更し、最終状態で寸法点の参照を検証する。
+    bool moveShapesToLayer(const QList<QUuid> &ids, const QUuid &target);
     /// @brief 存在を全件確認して図形を削除する。重複IDは1回だけ処理する。
     /// @param ids 操作対象の図形UUID一覧。重複は一括操作でまとめて扱う。
     bool removeShapes(const QList<QUuid> &ids);
@@ -185,6 +189,8 @@ private:
     /// @brief 指定した図形だけの差分を一つの履歴操作として確定する。
     /// @param changes 検証済みの前後状態。UUIDは重複しない。
     /// @param text 操作を識別する日本語名。
+    /// @brief 同一操作の候補を基に連動寸法の変化を差分へ加える。
+    bool appendDimensionChanges(std::vector<ShapeChange> &changes) const;
     bool commit(std::vector<ShapeChange> changes, const QString &text);
     /// @brief 移動候補を全件検証する。無効な対象があればfalseを返す。
     /// @param ids 対象図形UUID。重複は一つにまとめる。

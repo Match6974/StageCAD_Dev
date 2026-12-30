@@ -291,6 +291,8 @@ private:
     QPointF m_moveDelta;
     // m_selectionMenu: ビューが所有する、図形削除用の右クリックメニュー。
     QMenu *m_selectionMenu;
+    QMenu *m_moveLayerMenu; // 右クリック時に移動先の一覧を表示する。
+    QList<QUuid> m_movePreviewIds; // 確定表示へ戻すドラッグ候補のUUID。
     // m_selectionPressed: 選択図形の左ボタン押下後、移動確定または取消を待っている状態。
     bool m_selectionPressed = false;
     // m_movingShapes: ドラッグ閾値を超え、選択図形の移動プレビューを表示している状態。

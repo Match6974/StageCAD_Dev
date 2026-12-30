@@ -13,6 +13,7 @@
 #include <QTransform>
 
 class DrawingDocument;
+struct ShapeData;
 class QGraphicsItem;
 class QGraphicsScene;
 
@@ -31,6 +32,8 @@ public:
     void apply(const QList<QUuid> &upserted, const QList<QUuid> &removed);
     /// @brief レイヤー状態または文字縮尺が変わった図形だけを更新する。
     void updateLayers();
+    /// @brief 確定データを変更せずに移動候補を表示する。
+    bool preview(const ShapeData &data);
     /// @brief 表示アイテムを奥から手前の順に参照する。
     const QList<QGraphicsItem *> &items() const { return m_items; }
     /// @brief 管理対象のアイテムの図形UUIDを取得する。

@@ -67,6 +67,18 @@ SceneSynchronizer::SceneSynchronizer(const DrawingDocument &document, QGraphicsS
 }
 
 /// @copydoc SceneSynchronizer::apply
+bool SceneSynchronizer::preview(const ShapeData &data)
+{
+    const auto entry = m_entries.constFind(data.id);
+    if (entry == m_entries.cend()) return false;
+    if (data.kind() == ShapeKind::Dimension) {
+        if (auto *path = dynamic_cast<QGraphicsPathItem *>(entry->item))
+            path->setPath(m_document.shapePath(data));
+    }
+    entry->item->setPos(data.positionMm);
+    return true;
+}
+
 void SceneSynchronizer::apply(const QList<QUuid> &upserted, const QList<QUuid> &removed)
 {
     // orderChanged: 描画順の変更またはアイテムの追加・削除があるときだけtrue。

@@ -82,6 +82,32 @@ private slots:
         QCOMPARE(document.shape(line)->positionMm, QPointF());
         QCOMPARE(read().points.front().positionMm, QPointF());
         QCOMPARE(read().points.back().positionMm, QPointF(40, 0));
+        const auto layer = document.addLayer(QStringLiteral("寸法検証"));
+        QVERIFY(!layer.isNull());
+        QVERIFY(document.moveShapesToLayer({line, id}, layer));
+        QCOMPARE(document.shape(id)->layerId, layer);
+        QVERIFY(read().points.front().reference);
+        QVERIFY(document.undo());
+        QVERIFY(document.moveShapesToLayer({id}, layer));
+        QVERIFY(!read().points.front().reference);
+        QCOMPARE(read().points.front().positionMm, QPointF());
+        QVERIFY(document.undo());
+        QVERIFY(read().points.front().reference);
+        QVERIFY(!document.editDimensions({id}, [](auto &candidate) {
+            candidate.points.front().positionMm = {123, 456};
+        }));
+        QVERIFY(document.editDimensions({id}, [](auto &candidate) {
+            candidate.points.front().reference.reset();
+            candidate.format.note = QStringLiteral("検証");
+        }));
+        QVERIFY(!read().points.front().reference);
+        QCOMPARE(read().format.note, QStringLiteral("検証"));
+        QVERIFY(document.undo());
+        QVERIFY(read().points.front().reference);
+        const auto preview = document.translationPreview({id}, {20, 5});
+        QVERIFY(preview && preview->size() == 1);
+        QCOMPARE(std::get<DimensionGeometry>(preview->front().geometryMm).offsetMm, 15.0);
+        QCOMPARE(read().offsetMm, 10.0);
         QVERIFY(document.removeShapes({line}));
         QVERIFY(!read().points.front().reference);
         QCOMPARE(read().points.front().positionMm, QPointF());

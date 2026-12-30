@@ -448,14 +448,9 @@ bool DrawingDocument::redo() {
     emit historyAboutToRestore(); m_history->redo(); return true;
 }
 /// @copydoc DrawingDocument::commit
-bool DrawingDocument::commit(std::vector<ShapeChange> changes, const QString &text)
+bool DrawingDocument::appendDimensionChanges(std::vector<ShapeChange> &changes) const
 {
-    if (m_mutating) {
-        return false;
-    }
-    if (changes.empty()) {
-        return true;
-    }
+    if (changes.empty()) return true;
     // changed: この操作に含まれる図形の最終候補をUUIDで参照する。
     QHash<QUuid, std::size_t> changed;
     for (std::size_t index = 0; index < changes.size(); ++index) {
@@ -472,11 +467,13 @@ bool DrawingDocument::commit(std::vector<ShapeChange> changes, const QString &te
         auto data = target->snapshot(); // 独立した連動更新候補。
         auto &dimension = std::get<DimensionGeometry>(data.geometryMm); // 候補内の共有点列。
         bool updated = false; // 追従または連動解除が生じたか。
+        const bool layerChanged = target->layerId() != original->layerId();
         for (auto &point : dimension.points) {
             if (!point.reference) continue;
             const auto linked = changed.constFind(point.reference->shapeId); // 参照先の操作後の状態。
-            if (linked == changed.cend()) continue;
-            const auto &source = changes[*linked].after; // 削除なら空。
+            if (linked == changed.cend() && !layerChanged) continue;
+            const auto *source = linked == changed.cend() ? findObject(point.reference->shapeId)
+                : changes[*linked].after.get(); // 削除なら空。
             const auto position = source && source->layerId() == data.layerId
                 ? resolveDimensionReference(source->snapshot(), *point.reference) : std::nullopt;
             if (position) point.positionMm = *position - data.positionMm;
@@ -489,6 +486,14 @@ bool DrawingDocument::commit(std::vector<ShapeChange> changes, const QString &te
         if (index == changed.cend()) changes.push_back({original->clone(), makeCadObject(data)});
         else changes[*index].after = makeCadObject(data);
     }
+    return true;
+}
+
+bool DrawingDocument::commit(std::vector<ShapeChange> changes, const QString &text)
+{
+    if (m_mutating) return false;
+    if (changes.empty()) return true;
+    if (!appendDimensionChanges(changes)) return false;
     // command: 履歴へ所有権を移す差分コマンド。
     auto command = std::make_unique<DocumentEditCommand>(this, std::move(changes), text);
     // guard: push時のredoと各通知を含めて再入を拒否する。
@@ -656,6 +661,35 @@ bool DrawingDocument::prepareTranslation(const QList<QUuid> &ids, QPointF delta,
 bool DrawingDocument::canTranslateShapes(const QList<QUuid> &ids, QPointF delta) const
 {
     return prepareTranslation(ids, delta, nullptr);
+}
+
+/// @copydoc DrawingDocument::translationPreview
+std::optional<QList<ShapeData>> DrawingDocument::translationPreview(const QList<QUuid> &ids, QPointF deltaMm) const
+{
+    std::vector<ShapeChange> changes;
+    if (!prepareTranslation(ids, deltaMm, &changes) || !appendDimensionChanges(changes)) return std::nullopt;
+    QList<ShapeData> result;
+    for (const auto &change : changes) result.append(change.after->snapshot());
+    return result;
+}
+
+/// @copydoc DrawingDocument::moveShapesToLayer
+bool DrawingDocument::moveShapesToLayer(const QList<QUuid> &ids, const QUuid &target)
+{
+    if (m_mutating || ids.isEmpty() || !layer(target)) return false;
+    std::vector<ShapeChange> changes;
+    QSet<QUuid> visited;
+    for (const auto &id : ids) {
+        if (visited.contains(id)) continue;
+        visited.insert(id);
+        auto data = shape(id);
+        if (!data || !canEditShape(id)) return false;
+        if (data->layerId == target) continue;
+        data->layerId = target;
+        if (!validShape(*data)) return false;
+        changes.push_back({findObject(id)->clone(), makeCadObject(*data)});
+    }
+    return commit(std::move(changes), tr("図形のレイヤーを移動"));
 }
 
 /// @copydoc DrawingDocument::translateShapes
