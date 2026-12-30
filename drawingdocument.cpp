@@ -737,6 +737,40 @@ bool DrawingDocument::setCircleRadius(const QUuid &id, double radiusMm)
     return updateShape(next);
 }
 
+/// @copydoc DrawingDocument::editDimensions
+bool DrawingDocument::editDimensions(const QList<QUuid> &ids, const std::function<void(DimensionGeometry &)> &edit)
+{
+    if (m_mutating || ids.isEmpty()) return false;
+    std::vector<ShapeChange> changes;
+    {
+        // guard: 候補の編集時に文書へ再入することを禁止する。
+        QScopedValueRollback<bool> guard(m_mutating, true);
+        QSet<QUuid> visited;
+        for (const auto &id : ids) {
+            if (visited.contains(id)) continue;
+            visited.insert(id);
+            auto next = shape(id);
+            if (!next || next->kind() != ShapeKind::Dimension || !canEditShape(id)) return false;
+            auto &geometry = std::get<DimensionGeometry>(next->geometryMm);
+            const auto before = geometry;
+            edit(geometry);
+            if (geometry.points.size() != before.points.size() || geometry.segmentIds != before.segmentIds
+                || geometry.axis != before.axis) return false;
+            for (std::size_t index = 0; index < before.points.size(); ++index) {
+                const auto &original = before.points[index];
+                const auto &point = geometry.points[index];
+                if (point.id != original.id || (point.reference && !(point.reference == original.reference))
+                    || (original.reference && point.positionMm != original.positionMm)) return false;
+            }
+            updateDimensionExtensionSigns(geometry);
+            if (!validShape(*next)) return false;
+            if (geometry == before) continue;
+            changes.push_back({m_objects.at(id)->clone(), makeCadObject(*next)});
+        }
+    }
+    return changes.empty() || commit(std::move(changes), tr("寸法を編集"));
+}
+
 /// @brief 全属性を検証して更新し、通知中は候補値をコピーで保持して再入を拒否する。
 /// @param candidate 同じUUID・種類で更新する候補形状。座標は実寸mm。
 bool DrawingDocument::updateShape(const ShapeData &candidate)
@@ -752,6 +786,7 @@ bool DrawingDocument::updateShape(const ShapeData &candidate)
     // original: 同じ図形種類とUUIDを確認する変更前の値。
     const auto original = shape(next.id);
     if (m_mutating || !original || !canEditShape(next.id) || next.layerId != original->layerId || original->kind() != next.kind() || !validShape(next) || !layer(next.layerId)) return false;
+    if (next.kind() == ShapeKind::Dimension) return false;
     if (sameShape(*original, next)) {
         return true;
     }

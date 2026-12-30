@@ -1,0 +1,278 @@
+/**
+ * @file dimensionpanel.cpp
+ * @brief 寸法の表示・編集を文書の一括履歴へ接続する。
+ */
+#include "dimensionpanel.h"
+#include "drawingdocument.h"
+#include "shapeselectionmodel.h"
+#include <QComboBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QLocale>
+#include <cmath>
+#include <algorithm>
+
+DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *selection, QWidget *parent)
+    : QGroupBox(tr("寸法線"), parent), m_document(document), m_selection(selection),
+      m_form(new QFormLayout(this)), m_summary(new QLabel(this)), m_error(new QLabel(this)),
+      m_point(new QComboBox(this)), m_interval(new QComboBox(this))
+{
+    m_form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    m_form->addRow(m_summary);
+    addField(tr("寸法規格"), [](const auto &g) { return int(g.preset); },
+             [](auto &g, const auto &v) { g.preset = DimensionPreset(v.toInt()); },
+             {tr("StageCAD標準"), tr("JIS風（暫定）"), tr("ISO風（暫定）")});
+    auto *reset = new QPushButton(tr("規格の初期値に戻す"), this);
+    m_form->addRow(reset);
+    connect(reset, &QPushButton::clicked, this, [this] {
+        edit([](auto &g) {
+            g.extension = {};
+            g.text = {};
+            g.segmentText.clear();
+            for (auto &point : g.points) point.extension = {};
+        });
+    });
+    addField(tr("表示単位"), [](const auto &g) { return int(g.format.unit); },
+             [](auto &g, const auto &v) { g.format.unit = DimensionUnit(v.toInt()); }, {"mm", "cm", "m"});
+    addField(tr("小数点以下"), [](const auto &g) { return g.format.decimals; },
+             [](auto &g, const auto &v) { g.format.decimals = v.toInt(); }, {"0","1","2","3","4","5","6"});
+    const QStringList switches{tr("非表示"), tr("表示")};
+    addField(tr("寸法値"), [](const auto &g) { return g.format.showValue; },
+             [](auto &g, const auto &v) { g.format.showValue = v.toBool(); }, switches);
+    addField(tr("単位記号"), [](const auto &g) { return g.format.showUnit; },
+             [](auto &g, const auto &v) { g.format.showUnit = v.toBool(); }, switches);
+    addField(tr("接頭辞"), [](const auto &g) { return g.format.prefix; },
+             [](auto &g, const auto &v) { g.format.prefix = v.toString(); });
+    addField(tr("接尾辞"), [](const auto &g) { return g.format.suffix; },
+             [](auto &g, const auto &v) { g.format.suffix = v.toString(); });
+    addField(tr("注記"), [](const auto &g) { return g.format.note; },
+             [](auto &g, const auto &v) { g.format.note = v.toString(); });
+    for (bool horizontal : {true, false}) {
+        auto *delta = new QLineEdit(this);
+        m_form->addRow(horizontal ? tr("ΔX (mm)") : tr("ΔY (mm)"), delta);
+        connect(delta, &QLineEdit::editingFinished, this, [this, delta, horizontal] {
+            if (!delta->isModified()) return;
+            bool ok = false;
+            const double distance = QLocale().toDouble(delta->text(), &ok);
+            if (ok && std::isfinite(distance)) move(horizontal, distance);
+            else m_error->setText(tr("有効な数値を入力してください。"));
+            delta->clear();
+        });
+        m_refreshFields.append([delta, horizontal](const auto &values) {
+            delta->setEnabled(std::any_of(values.begin(), values.end(), [horizontal](const auto &g) {
+                return (g.axis == DimensionAxis::Vertical) == horizontal ||
+                    std::none_of(g.points.begin(), g.points.end(), [](const auto &p) { return p.reference.has_value(); });
+            }));
+            delta->clear();
+        });
+    }
+    addField(tr("オフセット (mm)"), [](const auto &g) { return g.offsetMm; },
+             [](auto &g, const auto &v) { g.offsetMm = v.toDouble(); }, {}, true);
+    m_form->addRow(tr("文字設定の適用先"), m_interval);
+    m_form->addRow(tr("測定点"), m_point);
+    connect(m_interval, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+    connect(m_point, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+    const auto readText = [this](const DimensionGeometry &g) {
+        const int index = m_interval->currentIndex() - 1;
+        return index < 0 ? g.text : g.segmentText.value(g.segmentIds.at(index));
+    };
+    const auto writeText = [this](DimensionGeometry &g) -> DimensionTextOverride & {
+        const int index = m_interval->currentIndex() - 1;
+        return index < 0 ? g.text : g.segmentText[g.segmentIds.at(index)];
+    };
+    addField(tr("文字回転"), [readText](const auto &g) {
+        const auto rotation = readText(g).rotation;
+        return rotation ? int(*rotation) + 1 : 0;
+    }, [this, writeText](auto &g, const auto &v) {
+        auto &text = writeText(g);
+        text.rotation = v.toInt() ? std::optional{DimensionTextRotation(v.toInt() - 1)} : std::nullopt;
+        if (m_interval->currentIndex() <= 0) for (auto &segment : g.segmentText) segment.rotation.reset();
+    }, {tr("継承"), tr("横書き"), tr("寸法線に沿う"), tr("横・縦")});
+    addField(tr("文字反転"), [readText](const auto &g) {
+        const auto flipped = readText(g).flipped;
+        return flipped ? 1 + int(*flipped) : 0;
+    }, [this, writeText](auto &g, const auto &v) {
+        writeText(g).flipped = v.toInt() ? std::optional{v.toInt() == 2} : std::nullopt;
+        if (m_interval->currentIndex() <= 0) for (auto &segment : g.segmentText) segment.flipped.reset();
+    }, {tr("継承"), tr("通常"), tr("反転")});
+    for (bool parallel : {true, false}) {
+        addField(parallel ? tr("文字位置・平行 (用紙mm)") : tr("文字位置・直角 (用紙mm)"),
+                 [readText, parallel](const auto &g) {
+                     const auto offset = readText(g).offsetMm;
+                     return parallel ? offset.x() : offset.y();
+                 }, [writeText, parallel](auto &g, const auto &v) {
+                     auto &offset = writeText(g).offsetMm;
+                     if (parallel) offset.setX(v.toDouble());
+                     else offset.setY(v.toDouble());
+                 }, {}, true, true);
+    }
+    for (bool x : {true, false}) {
+        addField(x ? tr("測定点 X (mm)") : tr("測定点 Y (mm)"), [this, x](const auto &g) -> QVariant {
+            const auto &point = g.points.at(m_point->currentIndex());
+            if (point.reference) return {};
+            return x ? point.positionMm.x() : point.positionMm.y();
+        }, [this, x](auto &g, const auto &value) {
+            auto &position = g.points.at(m_point->currentIndex()).positionMm;
+            if (!value.isValid()) return;
+            const auto data = m_document->shape(m_currentId);
+            if (!data) return;
+            if (x) position.setX(value.toDouble() - data->positionMm.x());
+            else position.setY(value.toDouble() - data->positionMm.y());
+        }, {}, true, true);
+    }
+    addField(tr("補助線"), [this](const auto &g) {
+        const auto value = g.points.at(m_point->currentIndex()).extension.visible;
+        return value ? 1 + int(*value) : 0;
+    }, [this](auto &g, const auto &v) {
+        g.points.at(m_point->currentIndex()).extension.visible = v.toInt()
+            ? std::optional{v.toInt() == 2} : std::nullopt;
+    }, {tr("継承"), tr("非表示"), tr("表示")}, false, true);
+    for (auto projection : {false, true}) {
+        const auto member = projection ? &DimensionExtensionOverride::projectionMm : &DimensionExtensionOverride::gapMm;
+        addField(projection ? tr("補助線突出量 (用紙mm)") : tr("補助線開始間隔 (用紙mm)"),
+                 [this, member](const auto &g) {
+                     const auto value = g.points.at(m_point->currentIndex()).extension.*member;
+                     return value ? QVariant(*value) : QVariant(QString());
+                 }, [this, member](auto &g, const auto &v) {
+                     g.points.at(m_point->currentIndex()).extension.*member = v.isValid()
+                         ? std::optional{v.toDouble()} : std::nullopt;
+                 }, {}, true, true);
+    }
+    auto *unlink = new QPushButton(tr("測定点の連動を解除"), this);
+    m_form->addRow(unlink);
+    m_refreshFields.append([this, unlink](const auto &values) {
+        unlink->setVisible(values.size() == 1);
+        unlink->setEnabled(values.size() == 1 && values.front().points.at(m_point->currentIndex()).reference.has_value());
+    });
+    connect(unlink, &QPushButton::clicked, this, [this] {
+        edit([this](auto &g) { g.points.at(m_point->currentIndex()).reference.reset(); });
+    });
+    m_form->addRow(m_error);
+    connect(selection, &ShapeSelectionModel::selectionChanged, this, [this] { refresh(); });
+    connect(document, &DrawingDocument::shapesCommitted, this, [this] { refresh(); });
+    connect(document, &DrawingDocument::layersChanged, this, [this] { refresh(); });
+    refresh();
+}
+
+void DimensionPanel::addField(const QString &title, Read read, Write write, const QStringList &choices,
+                              bool numeric, bool single)
+{
+    if (!choices.isEmpty()) {
+        auto *editor = new QComboBox(this);
+        editor->addItem(tr("複数の値"));
+        editor->addItems(choices);
+        m_form->addRow(title, editor);
+        connect(editor, &QComboBox::activated, this, [this, write](int index) {
+            if (index > 0) edit([&](auto &g) { write(g, index - 1); });
+            else refresh();
+        });
+        m_refreshFields.append([this, editor, read, single](const auto &values) {
+            m_form->setRowVisible(editor, !single || values.size() == 1);
+            if (values.isEmpty() || (single && values.size() != 1)) return;
+            const auto value = read(values.front());
+            const bool same = std::all_of(values.begin(), values.end(), [&](const auto &g) { return read(g) == value; });
+            editor->setCurrentIndex(same ? value.toInt() + 1 : 0);
+        });
+        return;
+    }
+    auto *editor = new QLineEdit(this);
+    m_form->addRow(title, editor);
+    connect(editor, &QLineEdit::editingFinished, this, [this, editor, write, numeric] {
+        if (!editor->isModified()) return;
+        QVariant value = editor->text();
+        if (numeric) {
+            bool ok = false;
+            const double number = QLocale().toDouble(editor->text(), &ok);
+            if (editor->text().isEmpty()) value.clear();
+            else if (ok && std::isfinite(number)) value = number;
+            else {
+                refresh();
+                m_error->setText(tr("有効な数値を入力してください。"));
+                return;
+            }
+        }
+        edit([&](auto &g) { write(g, value); });
+    });
+    m_refreshFields.append([this, editor, read, single, numeric](const auto &values) {
+        m_form->setRowVisible(editor, !single || values.size() == 1);
+        if (values.isEmpty() || (single && values.size() != 1)) return;
+        const auto value = read(values.front());
+        const bool same = std::all_of(values.begin(), values.end(), [&](const auto &g) { return read(g) == value; });
+        editor->setEnabled(value.isValid());
+        editor->setPlaceholderText(!same ? tr("複数の値") : !value.isValid() ? tr("連動中") : QString());
+        editor->setText(!same ? QString() : numeric && value.metaType().id() == QMetaType::Double
+            ? QLocale().toString(value.toDouble(), 'g', 12) : value.toString());
+        editor->setModified(false);
+    });
+}
+
+QList<DimensionGeometry> DimensionPanel::dimensions() const
+{
+    QList<DimensionGeometry> result;
+    if (!m_document || !m_selection) return result;
+    for (const auto &id : m_selection->selectedIds()) {
+        const auto data = m_document->shape(id);
+        if (!data || !m_document->canEditShape(id)) return {};
+        const auto *geometry = std::get_if<DimensionGeometry>(&data->geometryMm);
+        if (!geometry) return {};
+        auto world = *geometry;
+        for (auto &point : world.points) point.positionMm += data->positionMm;
+        result.append(std::move(world));
+    }
+    return result;
+}
+
+void DimensionPanel::refresh()
+{
+    const auto values = dimensions();
+    setVisible(!values.isEmpty());
+    if (values.isEmpty()) return;
+    m_error->clear();
+    const bool single = values.size() == 1;
+    m_form->setRowVisible(m_point, single);
+    m_form->setRowVisible(m_interval, single);
+    const auto id = single ? m_selection->selectedIds().front() : QUuid();
+    const auto &geometry = values.front();
+    const QSignalBlocker pointGuard(m_point), intervalGuard(m_interval);
+    const int pointIndex = id == m_currentId ? std::max(0, m_point->currentIndex()) : 0;
+    const int intervalIndex = id == m_currentId ? std::max(0, m_interval->currentIndex()) : 0;
+    m_currentId = id;
+    m_point->clear();
+    m_interval->clear();
+    m_interval->addItem(tr("全区間"));
+    if (single) {
+        for (std::size_t index = 0; index < geometry.points.size(); ++index)
+            m_point->addItem(tr("測定点 %1").arg(index + 1));
+        for (std::size_t index = 0; index < geometry.segmentIds.size(); ++index)
+            m_interval->addItem(tr("区間 %1").arg(index + 1));
+        m_point->setCurrentIndex(std::min(pointIndex, m_point->count() - 1));
+        m_interval->setCurrentIndex(std::min(intervalIndex, m_interval->count() - 1));
+        const auto interval = std::max(0, m_interval->currentIndex() - 1);
+        m_summary->setText(tr("%1・%2 mm\n選択中の測定点は%3")
+            .arg(geometry.axis == DimensionAxis::Horizontal ? tr("水平") : tr("垂直"))
+            .arg(dimensionDistance(geometry.axis, geometry.points[interval].positionMm, geometry.points[interval + 1].positionMm))
+            .arg(geometry.points.at(m_point->currentIndex()).reference ? tr("連動") : tr("非連動")));
+    } else {
+        m_summary->setText(tr("%1個の寸法線").arg(values.size()));
+    }
+    for (const auto &field : m_refreshFields) field(values);
+}
+
+void DimensionPanel::edit(const std::function<void(DimensionGeometry &)> &write)
+{
+    if (!m_selection || !m_document || dimensions().isEmpty()) return;
+    const bool ok = m_document->editDimensions(m_selection->selectedIds(), write);
+    refresh();
+    if (!ok) m_error->setText(tr("寸法の設定を適用できません。"));
+}
+
+void DimensionPanel::move(bool horizontal, double distance)
+{
+    if (!m_selection || !m_document || dimensions().isEmpty()) return;
+    const bool ok = m_document->translateShapes(m_selection->selectedIds(),
+                                                horizontal ? QPointF(distance, 0) : QPointF(0, distance));
+    if (!ok) m_error->setText(tr("指定された量では移動できません。"));
+}

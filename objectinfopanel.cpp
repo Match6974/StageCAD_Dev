@@ -3,6 +3,7 @@
  * @brief 実寸形状を選択に応じたプロパティ表示へ変換し、移動・削除に追従する。
  */
 #include "objectinfopanel.h"
+#include "dimensionpanel.h"
 #include "drawingdocument.h"
 #include "shapeselectionmodel.h"
 #include "rectangleanchorselector.h"
@@ -151,6 +152,7 @@ ObjectInfoPanel::ObjectInfoPanel(DrawingDocument *document, ShapeSelectionModel 
             emit textEditRequested(data->id);
     });
     contentLayout->addWidget(m_shapeGroup);
+    contentLayout->addWidget(new DimensionPanel(document, selection, content));
     m_lineGroup = new QGroupBox(tr("形状"), content);
     m_lineForm = new QFormLayout(m_lineGroup); m_lineForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
     addLineEditor("startX", tr("始点 X (mm)")); addLineEditor("startY", tr("始点 Y (mm)"));

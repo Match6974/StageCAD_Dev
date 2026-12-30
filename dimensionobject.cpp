@@ -40,12 +40,19 @@ bool DimensionObject::hasValidGeometry(double scale) const
     if (!std::isfinite(scale) || scale <= 0 || !std::isfinite(m_geometry.offsetMm)
         || m_geometry.points.size() < 2 || m_geometry.segmentIds.size() != m_geometry.points.size() - 1
         || m_geometry.format.decimals < 0 || m_geometry.format.decimals > 6) return false;
+    // validExtension: 用紙上の補助線間隔と突出量は有限の非負値に限る。
+    const auto validExtension = [](const DimensionExtensionOverride &extension) {
+        const double gap = extension.gapMm.value_or(0);
+        const double projection = extension.projectionMm.value_or(0);
+        return std::isfinite(gap) && gap >= 0 && std::isfinite(projection) && projection >= 0;
+    };
+    if (!validExtension(m_geometry.extension) || !ShapeData::validPoint(m_geometry.text.offsetMm)) return false;
     // ids: 寸法内で点と区間に割り当て済みの識別子。
     QSet<QUuid> ids;
     // point: 入力順に保持された測定点。
     for (const auto &point : m_geometry.points) {
         if (point.id.isNull() || ids.contains(point.id) || !ShapeData::validPoint(point.positionMm)
-            || !ShapeData::validPoint(point.positionMm + position())) return false;
+            || !ShapeData::validPoint(point.positionMm + position()) || !validExtension(point.extension)) return false;
         ids.insert(point.id);
     }
     // id: 区間の安定した識別子。

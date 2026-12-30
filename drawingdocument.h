@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 #include <optional>
+#include <functional>
 class QUndoStack;
 class DocumentEditCommand;
 class LayerEditCommand;
@@ -74,6 +75,15 @@ public:
     /// @brief 同じUUID・種類の形状を検証後に一括更新する。不正値・再入は変更せずfalseを返す。
     /// @param candidate 更新する実寸形状と属性のコピー。UUIDと描画順は維持する。
     bool updateShape(const ShapeData &candidate);
+    /// @brief 検証済みの寸法編集を全対象へ一履歴で適用する。
+    bool editDimensions(const QList<QUuid> &ids, const std::function<void(DimensionGeometry &)> &edit);
+    /// @brief 新規寸法だけに使用する表示設定と規格。
+    const DimensionGeometry &dimensionDefaults() const { return m_dimensionDefaults; }
+    void setDimensionDefaults(DimensionFormat format, DimensionPreset preset)
+    {
+        m_dimensionDefaults.format = std::move(format);
+        m_dimensionDefaults.preset = preset;
+    }
 
     /// @brief 描画順に並ぶデザインレイヤーを読み取り専用で返す。
     const QList<DrawingLayer> &layers() const { return m_layers; }
@@ -154,6 +164,7 @@ signals:
     void shapeRemoved(const QUuid &id);
 
 private:
+    DimensionGeometry m_dimensionDefaults; // 新規寸法の表示設定。測定点と配置は持たない。
     friend class DocumentEditCommand;
     friend class LayerEditCommand;
     /// @brief 指定名が一意で空白・制御文字だけでないことを検証する。

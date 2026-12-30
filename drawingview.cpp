@@ -20,6 +20,7 @@
 #include <QPainter>
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QResizeEvent>
 #include <QApplication>
 #include <QKeyEvent>
@@ -320,7 +321,7 @@ bool DrawingView::submitDrawingPoint(QPointF point, bool constrainLine)
         return false;
     }
     // result: ツールから返る登録候補・未確定状態・拒否理由。
-    const auto result = m_drawingTool->submit(drawingInput(point, constrainLine));
+    auto result = m_drawingTool->submit(drawingInput(point, constrainLine));
     switch (result.status) {
     case DraftResult::Status::Staged:
         notifyDrawingState();
@@ -335,6 +336,10 @@ bool DrawingView::submitDrawingPoint(QPointF point, bool constrainLine)
         return false;
     case DraftResult::Status::Ready:
         break;
+    }
+    if (auto *geometry = std::get_if<DimensionGeometry>(&*result.geometry)) {
+        geometry->format = m_document->dimensionDefaults().format;
+        geometry->preset = m_document->dimensionDefaults().preset;
     }
     if (m_document->addShape(*result.geometry).isNull()) {
         emit drawingHintChanged(tr("大きさが0の図形や、範囲外の図形は作成できません。終点を指定し直してください。"));
@@ -462,7 +467,11 @@ void DrawingView::contextMenuEvent(QContextMenuEvent *event)
 {
     if (m_activeTool == DrawingTool::Dimension && m_drawingTool->hasDraftHistory()) {
         // geometry: 配置済みの直列寸法だけを右クリックで確定する。
-        const auto geometry = m_drawingTool->finishDimension(std::nullopt);
+        auto geometry = m_drawingTool->finishDimension(std::nullopt);
+        if (geometry) {
+            geometry->format = m_document->dimensionDefaults().format;
+            geometry->preset = m_document->dimensionDefaults().preset;
+        }
         if (geometry) {
             if (!m_document->addDimensionChain(*geometry).isNull()) {
                 cancelDrawing();
@@ -480,6 +489,35 @@ void DrawingView::contextMenuEvent(QContextMenuEvent *event)
     auto *hit = shapeAt(event->pos());
     if (hit && !m_selectionModel->contains(shapeId(hit))) m_selectionModel->selectOnly(shapeId(hit));
     m_selectionMenu->actions().first()->setEnabled(!selectedShapeItems().isEmpty());
+    // ids: 解除操作の対象をメニュー表示時点のUUIDで固定する。
+    const auto ids = m_selectionModel->selectedIds();
+    if (auto *previous = m_selectionMenu->findChild<QAction *>(QStringLiteral("unlinkDimensions"))) {
+        m_selectionMenu->removeAction(previous);
+        previous->deleteLater();
+    }
+    bool onlyDimensions = !ids.isEmpty();
+    bool anyLinked = false;
+    for (const auto &id : ids) {
+        const auto data = m_document->shape(id);
+        const auto *geometry = data ? std::get_if<DimensionGeometry>(&data->geometryMm) : nullptr;
+        if (!geometry) {
+            onlyDimensions = false;
+            break;
+        }
+        for (const auto &point : geometry->points) anyLinked |= point.reference.has_value();
+    }
+    if (onlyDimensions) {
+        auto *unlink = m_selectionMenu->addAction(tr("図形と連動を解除"));
+        unlink->setObjectName(QStringLiteral("unlinkDimensions"));
+        unlink->setEnabled(anyLinked);
+        connect(unlink, &QAction::triggered, this, [this, ids] {
+            if (ids.size() > 1 && QMessageBox::question(this, tr("連動解除"),
+                tr("選択した寸法線の連動を解除しますか？")) != QMessageBox::Yes) return;
+            m_document->editDimensions(ids, [](DimensionGeometry &geometry) {
+                for (auto &point : geometry.points) point.reference.reset();
+            });
+        });
+    }
     m_selectionMenu->popup(event->globalPos()); event->accept();
 }
 
@@ -795,7 +833,11 @@ void DrawingView::mouseDoubleClickEvent(QMouseEvent *event)
             // input: 確定を要求するダブルクリックの実寸座標と画面変換。
             const ToolInput input = drawingInput(mapToScene(event->position().toPoint()), false);
             // geometry: 測定方向、追加点の妥当性、配置が確定している寸法候補。
-            const auto geometry = m_drawingTool->finishDimension(input);
+            auto geometry = m_drawingTool->finishDimension(input);
+            if (geometry) {
+                geometry->format = m_document->dimensionDefaults().format;
+                geometry->preset = m_document->dimensionDefaults().preset;
+            }
             if (geometry && !m_document->addDimensionChain(*geometry).isNull()) {
                 cancelDrawing();
                 emit shapeCreated(DrawingTool::Dimension);
@@ -936,7 +978,10 @@ void DrawingView::drawForeground(QPainter *painter, const QRectF &)
             else if (const auto *dimension = std::get_if<DimensionGeometry>(&*geometry)) {
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(QColor("#1768b3"));
-                painter->drawPath(dimensionPath(*dimension, m_settings->scaleDenominator()));
+                auto preview = *dimension;
+                preview.format = m_document->dimensionDefaults().format;
+                preview.preset = m_document->dimensionDefaults().preset;
+                painter->drawPath(dimensionPath(preview, m_settings->scaleDenominator()));
                 painter->setPen(draftPen);
             }
         }
