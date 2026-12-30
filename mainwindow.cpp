@@ -114,9 +114,9 @@ MainWindow::MainWindow(QWidget *parent)
     editMenu->addAction(m_undoAction); editMenu->addAction(m_redoAction);
     toolbar->addAction(m_undoAction); toolbar->addAction(m_redoAction); toolbar->addSeparator();
     // コールバック: 利用可能な場合だけ文書の確定操作を1件戻す。
-    connect(m_undoAction,&QAction::triggered,this,[this] { m_drawingView->document()->undo(); });
+    connect(m_undoAction,&QAction::triggered,this,[this] { m_drawingView->restoreHistory(false); });
     // コールバック: 利用可能な場合だけ戻した操作を1件やり直す。
-    connect(m_redoAction,&QAction::triggered,this,[this] { m_drawingView->document()->redo(); });
+    connect(m_redoAction,&QAction::triggered,this,[this] { m_drawingView->restoreHistory(true); });
     connect(m_drawingView->document(),&DrawingDocument::historyChanged,this,&MainWindow::updatePdfActions);
     m_importPdfAction = toolbar->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton), tr("PDF取り込み…"));
     m_importPdfAction->setObjectName("importPdfAction");
@@ -210,6 +210,20 @@ MainWindow::MainWindow(QWidget *parent)
         m_toolModeLabel->setText(ToolPalette::toolName(tool) + QStringLiteral(" / ") + ToolPalette::modeText(tool));
     };
     m_toolOptionsToolbar->addWidget(m_toolModeLabel);
+    // dimensionMode: 寸法ツールで使う標準・直列の切替コンボ。
+    auto *dimensionMode = new QComboBox(m_toolOptionsToolbar);
+    dimensionMode->setObjectName("dimensionMode");
+    dimensionMode->addItem(tr("標準寸法"));
+    dimensionMode->addItem(tr("直列寸法"));
+    // dimensionModeAction: 寸法ツール選択時だけ表示するツールバー項目。
+    auto *dimensionModeAction = m_toolOptionsToolbar->addWidget(dimensionMode);
+    dimensionModeAction->setVisible(false);
+    connect(m_drawingView, &DrawingView::activeToolChanged, this, [dimensionModeAction](DrawingTool tool) {
+        dimensionModeAction->setVisible(tool == DrawingTool::Dimension);
+    });
+    connect(dimensionMode, &QComboBox::currentIndexChanged, this, [this](int index) {
+        m_drawingView->setDimensionChain(index == 1);
+    });
     m_pointInputPanel = new QWidget(m_toolOptionsToolbar);
     m_pointInputPanel->setObjectName("drawingPointPanel");
     // pointLayout: X/Y入力と点指定ボタンを横に並べるレイアウト。
@@ -505,8 +519,8 @@ void MainWindow::updatePdfActions()
     updateDrawingControls();
     m_toolPalette->setEnabled(idle && workspace);
     m_toolOptionsToolbar->setEnabled(idle && workspace);
-    m_undoAction->setEnabled(idle && workspace && m_drawingView->document()->canUndo());
-    m_redoAction->setEnabled(idle && workspace && m_drawingView->document()->canRedo());
+    m_undoAction->setEnabled(idle && workspace && m_drawingView->canRestoreHistory(false));
+    m_redoAction->setEnabled(idle && workspace && m_drawingView->canRestoreHistory(true));
     m_importPdfAction->setEnabled(idle);
     m_calibratePdfAction->setEnabled(idle && workspace && m_pdfPlacement->hasPage());
     m_scaleAction->setEnabled(idle && workspace);
@@ -528,6 +542,10 @@ void MainWindow::updateDrawingControls()
     m_pointInputPanel->setEnabled(shapeTool && m_drawingView->document()->canCreateShape() && m_drawingView->drawingEnabled() && !m_drawingView->isPickingDistance());
     m_finishPolygonButton->setVisible(tool == DrawingTool::Polygon);
     m_finishPolygonButton->setEnabled(m_drawingView->canFinishPolygon());
+    // enabled: 文書履歴と作成途中の一時履歴に共通の操作可否。
+    const bool enabled = !m_pdfCalibrationDialog && m_tabs->currentIndex() == 0;
+    m_undoAction->setEnabled(enabled && m_drawingView->canRestoreHistory(false));
+    m_redoAction->setEnabled(enabled && m_drawingView->canRestoreHistory(true));
 }
 
 /// @brief 選択モデルの現在値から、選択件数と単独図形の種類を表示する。

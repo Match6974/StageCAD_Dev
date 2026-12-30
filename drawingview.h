@@ -48,6 +48,15 @@ public:
     /// @brief 用紙中心と基準ズームへ戻す。図形やPDFの実寸は変更しない。
     void resetView();
     /// @brief ビューで現在有効なツールを返す。
+    /// @brief 寸法モードを変更し、進行中の作図を取り消す。
+    /// @param chain trueなら直列寸法。
+    void setDimensionChain(bool chain);
+    /// @brief 選択中のツールまたは文書の履歴を一段復元する。
+    /// @param redo trueならやり直し。
+    bool restoreHistory(bool redo);
+    /// @brief 現在優先される履歴を復元できるかを返す。
+    /// @param redo trueならやり直し。
+    bool canRestoreHistory(bool redo) const;
     DrawingTool activeTool() const { return m_activeTool; }
     /// @brief 対応済みのツールへ切り替える。測定中は拒否し、未確定操作は取り消す。
     /// @param tool 現在処理するツールの種類。
@@ -260,6 +269,7 @@ private:
     bool m_ignoreDrawingRelease = false;
     // m_drawShift: 描画プレビューにShift角度制限を適用する状態。
     bool m_drawShift = false;
+    bool m_dimensionChain = false; // 縦横寸法ツールの直列モード。
     std::unique_ptr<CadTool> m_drawingTool; // 作図モードの未確定点とプレビューを所有する。
     DrawingDocument *m_document; // アプリの文書を参照する。単独ビューの場合はQObjectの子。
     std::unique_ptr<SceneSynchronizer> m_sceneSync; // 確定図形をシーンへ投影する。

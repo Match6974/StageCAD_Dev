@@ -135,38 +135,57 @@ class PolygonTool final : public CadTool
     }
 };
 
-/// @brief 測定二点と配置の三段階で標準寸法の候補を生成する。
+/// @brief 縦横寸法の作成中の入力、配置、一時履歴を管理する。
 class DimensionTool final : public CadTool
 {
+public:
+    /// @brief 作成モードを選び、空の一時履歴を初期化する。
+    /// @param chain 直列寸法を作成する場合はtrue。
+    explicit DimensionTool(bool chain) : m_chain(chain), m_history(1) {}
+
+private:
+    /// @brief 一時履歴に保持する入力操作後の状態。
+    struct State
+    {
+        QPolygonF points; // 現在までに入力した実寸測定点。
+        std::optional<DimensionAxis> axis; // 配置確定後の方向。
+        double placementMm = 0; // 配置確定後の絶対位置（実寸mm）。
+    };
+
     /// @copydoc CadTool::submit
     DraftResult submit(ToolInput input) override
     {
         if (points().size() < 2) {
-            if (!points().isEmpty()
-                && !dimensionDirection(points().first(), input.pointMm, {})) {
+            if (!points().isEmpty() && !dimensionDirection(points().first(), input.pointMm, {})) {
                 return {DraftResult::Status::InvalidPoint, {}};
             }
             appendPoint(input.pointMm);
             m_axis.reset();
+            record();
+            return {DraftResult::Status::Staged, {}};
+        }
+        if (m_fixedAxis) {
+            if (!appendSegment(input.pointMm)) return {DraftResult::Status::InvalidPoint, {}};
             return {DraftResult::Status::Staged, {}};
         }
         pointerMoved(input);
-        // data: 確定方向と実寸配置を持つ寸法候補。
-        auto data = geometry();
-        if (!data || !canCreateDimension(data->axis, {points().first(), points().last()})) {
+        if (!m_axis || !canCreateDimension(*m_axis, {points().first(), points().last()})) {
             return {DraftResult::Status::InvalidPoint, {}};
         }
-        // point: 文書へ登録する測定点ごとに安定IDを発行する。
-        for (auto &point : data->points) point.id = QUuid::createUuid();
-        data->segmentIds.push_back(QUuid::createUuid());
-        return {DraftResult::Status::Ready, std::move(*data)};
+        // placement: 第三点が指定する共通の絶対位置（実寸mm）。
+        const double placement = *m_axis == DimensionAxis::Horizontal ? input.pointMm.y() : input.pointMm.x();
+        if (!m_chain) return {DraftResult::Status::Ready, geometry(*m_axis, placement, true)};
+        m_fixedAxis = m_axis;
+        m_placementMm = placement;
+        record();
+        return {DraftResult::Status::Staged, {}};
     }
 
     /// @copydoc CadTool::pointerMoved
     void pointerMoved(ToolInput input) override
     {
         CadTool::pointerMoved(input);
-        if (points().size() != 2 || !hover()) return;
+        if (points().size() != 2 || !hover() || m_fixedAxis) return;
         // midpoint: 両測定点の中点（実寸mm）。
         const QPointF midpoint = (points().first() + points().last()) / 2;
         // relativePx: 方向判定に使う中点とカーソルの画面距離成分。
@@ -180,34 +199,102 @@ class DimensionTool final : public CadTool
     {
         CadTool::cancel();
         m_axis.reset();
+        m_fixedAxis.reset();
+        m_placementMm = 0;
+        m_history.assign(1, State{});
+        m_index = 0;
+    }
+
+    /// @copydoc CadTool::hasDraftHistory
+    bool hasDraftHistory() const override { return m_history.size() > 1; }
+
+    /// @copydoc CadTool::canRestoreDraft
+    bool canRestoreDraft(bool redo) const override
+    {
+        return redo ? m_index + 1 < m_history.size() : m_index > 0;
+    }
+
+    /// @copydoc CadTool::restoreDraft
+    bool restoreDraft(bool redo) override
+    {
+        if (!canRestoreDraft(redo)) return false;
+        if (redo) ++m_index;
+        else --m_index;
+        // state: 復元する入力操作後の点列と配置。
+        const auto &state = m_history[m_index];
+        restorePoints(state.points);
+        m_axis = state.axis;
+        m_fixedAxis = state.axis;
+        m_placementMm = state.placementMm;
+        return true;
+    }
+
+    /// @copydoc CadTool::finishDimension
+    std::optional<DimensionGeometry> finishDimension(std::optional<ToolInput> finalPoint) override
+    {
+        if (!m_fixedAxis) return std::nullopt;
+        // 最終クリックが既に登録された点を指す場合は再登録しない。
+        if (finalPoint && finalPoint->pointMm != points().last() && !appendSegment(finalPoint->pointMm)) {
+            return std::nullopt;
+        }
+        return geometry(*m_fixedAxis, m_placementMm, true);
     }
 
     /// @copydoc CadTool::preview
     std::optional<ShapeGeometry> preview(bool constrainLine) const override
     {
         Q_UNUSED(constrainLine);
-        // data: 未確定のためIDを発行しない描画候補。
-        auto data = geometry();
-        return data ? std::optional<ShapeGeometry>(std::move(*data)) : std::nullopt;
+        if (m_fixedAxis) return geometry(*m_fixedAxis, m_placementMm, false);
+        if (!m_axis || !hover() || points().size() != 2) return std::nullopt;
+        return geometry(*m_axis, *m_axis == DimensionAxis::Horizontal ? hover()->y() : hover()->x(), false);
     }
 
-    /// @brief 現在のカーソル位置を基に共有オフセットを計算する。
-    std::optional<DimensionGeometry> geometry() const
+    /// @brief 逆行・ゼロ投影を検証し、最後に測定点を追加する。
+    /// @param pointMm 追加する測定点（実寸mm）。
+    bool appendSegment(QPointF pointMm)
     {
-        if (!m_axis || !hover() || points().size() != 2) return std::nullopt;
-        // first/last: 入力順で保持した測定点（実寸mm）。
-        const QPointF first = points().first(), last = points().last();
-        // placement: カーソルが指定する絶対配置（実寸mm）。
-        const double placement = *m_axis == DimensionAxis::Horizontal ? hover()->y() : hover()->x();
+        if (!ShapeData::validPoint(pointMm)) return false;
+        // candidate: 現行の測定順序を保つ仮の点列。
+        std::vector<QPointF> candidate(points().begin(), points().end());
+        candidate.push_back(pointMm);
+        if (!canCreateDimension(*m_fixedAxis, candidate)) return false;
+        appendPoint(pointMm);
+        record();
+        return true;
+    }
+
+    /// @brief 新規入力の状態を記録し、一時Redo分岐を破棄する。
+    void record()
+    {
+        m_history.resize(m_index + 1);
+        m_history.push_back({points(), m_fixedAxis, m_placementMm});
+        ++m_index;
+    }
+
+    /// @brief 点列と絶対配置から標準・直列で共通の形状を構成する。
+    /// @param axis 寸法方向。
+    /// @param placement 寸法線の絶対位置（実寸mm）。
+    /// @param allocateIds 確定時は測定点と区間へ識別子を割り当てる。
+    DimensionGeometry geometry(DimensionAxis axis, double placement, bool allocateIds) const
+    {
         // result: 配置を相対オフセットに分離した寸法候補。
         DimensionGeometry result;
-        result.axis = *m_axis;
-        result.points = {{{}, first}, {{}, last}};
-        result.offsetMm = placement - dimensionLinePosition(*m_axis, first, last, 0);
+        result.axis = axis;
+        // point: 入力順を維持する測定点（実寸mm）。
+        for (const QPointF point : points()) {
+            if (allocateIds && !result.points.empty()) result.segmentIds.push_back(QUuid::createUuid());
+            result.points.push_back({allocateIds ? QUuid::createUuid() : QUuid{}, point});
+        }
+        result.offsetMm = placement - dimensionLinePosition(axis, points().first(), points().last(), 0);
         return result;
     }
 
+    bool m_chain; // 直列寸法モード。
     std::optional<DimensionAxis> m_axis; // 配置プレビューで最後に選んだ方向。
+    std::optional<DimensionAxis> m_fixedAxis; // 三点確定後に維持する直列の方向。
+    double m_placementMm = 0; // 直列を作成中の絶対配置（実寸mm）。
+    std::vector<State> m_history; // 通常の文書履歴から独立した未確定入力履歴。
+    std::size_t m_index = 0; // 現在の一時履歴位置。
 };
 
 /// @brief 文字入力を開始する基準点を受け付ける。
@@ -254,6 +341,26 @@ void CadTool::appendPoint(QPointF pointMm)
     m_hover = pointMm;
 }
 
+/// @copydoc CadTool::restorePoints
+void CadTool::restorePoints(QPolygonF points)
+{
+    m_points = std::move(points);
+    m_hover.reset();
+}
+
+/// @copydoc CadTool::canRestoreDraft
+bool CadTool::canRestoreDraft(bool redo) const { Q_UNUSED(redo); return false; }
+
+/// @copydoc CadTool::restoreDraft
+bool CadTool::restoreDraft(bool redo) { Q_UNUSED(redo); return false; }
+
+/// @copydoc CadTool::finishDimension
+std::optional<DimensionGeometry> CadTool::finishDimension(std::optional<ToolInput> finalPoint)
+{
+    Q_UNUSED(finalPoint);
+    return std::nullopt;
+}
+
 /// @copydoc CadTool::polygonToClose
 std::optional<QPolygonF> CadTool::polygonToClose() const { return std::nullopt; }
 
@@ -265,14 +372,14 @@ std::optional<ShapeGeometry> CadTool::preview(bool constrainLine) const
 }
 
 /// @copydoc makeCadTool
-std::unique_ptr<CadTool> makeCadTool(DrawingTool tool)
+std::unique_ptr<CadTool> makeCadTool(DrawingTool tool, bool chainDimension)
 {
     switch (tool) {
     case DrawingTool::Line: return std::make_unique<LineTool>();
     case DrawingTool::Rectangle: return std::make_unique<RectangleTool>();
     case DrawingTool::Circle: return std::make_unique<CircleTool>();
     case DrawingTool::Polygon: return std::make_unique<PolygonTool>();
-    case DrawingTool::Dimension: return std::make_unique<DimensionTool>();
+    case DrawingTool::Dimension: return std::make_unique<DimensionTool>(chainDimension);
     case DrawingTool::Text: return std::make_unique<TextTool>();
     default: return nullptr;
     }

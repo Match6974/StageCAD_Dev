@@ -51,6 +51,17 @@ public:
     virtual void pointerMoved(ToolInput input);
     /// @brief 未確定の点とカーソル位置を破棄する。
     virtual void cancel();
+    /// @brief 寸法の一時履歴が文書履歴に優先するかを返す。
+    virtual bool hasDraftHistory() const { return false; }
+    /// @brief 寸法の一時履歴を指定方向に操作できるかを返す。
+    /// @param redo trueならやり直し、falseなら取り消し。
+    virtual bool canRestoreDraft(bool redo) const;
+    /// @brief 寸法の未確定入力操作を一段復元する。
+    /// @param redo trueならやり直し、falseなら取り消し。
+    virtual bool restoreDraft(bool redo);
+    /// @brief 配置済みの直列寸法を確定候補として返す。
+    /// @param finalPoint ダブルクリックで追加する場合の最終点。右クリック時は空。
+    virtual std::optional<DimensionGeometry> finishDimension(std::optional<ToolInput> finalPoint);
     /// @brief 直前の頂点を取り消す。作図中の多角形だけで呼ぶ。
     void removeLastPoint();
     /// @brief 多角形を閉じるための有効な候補を取得する。
@@ -63,6 +74,9 @@ protected:
     /// @brief 未確定頂点を追加し、ホバー位置を同じ点に揃える。
     /// @param pointMm 指定点の実寸座標（mm）。
     void appendPoint(QPointF pointMm);
+    /// @brief 履歴に保存した点列で未確定点を置き換える。
+    /// @param points 入力順の測定点（実寸mm）。
+    void restorePoints(QPolygonF points);
 
 private:
     QPolygonF m_points; // 確定前の指定点を入力順に保持する（実寸mm）。
@@ -71,6 +85,7 @@ private:
 
 /// @brief 図形を作成するツールを生成する。選択・パン等ならnullptrを返す。
 /// @param tool 選択中のツールの種類。
-std::unique_ptr<CadTool> makeCadTool(DrawingTool tool);
+/// @param chainDimension 寸法ツールを直列モードにする。
+std::unique_ptr<CadTool> makeCadTool(DrawingTool tool, bool chainDimension = false);
 
 #endif

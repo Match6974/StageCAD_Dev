@@ -514,6 +514,51 @@ QUuid DrawingDocument::addShape(ShapeGeometry geometryMm)
     return data.id;
 }
 
+/// @copydoc DrawingDocument::addDimensionChain
+QUuid DrawingDocument::addDimensionChain(const DimensionGeometry &geometry)
+{
+    if (m_mutating || !canCreateShape() || geometry.points.size() < 2
+        || geometry.segmentIds.size() != geometry.points.size() - 1) return {};
+    // points: すべての区間の投影距離と入力方向を先に検証する点列。
+    std::vector<QPointF> points;
+    for (const auto &point : geometry.points) points.push_back(point.positionMm);
+    if (!canCreateDimension(geometry.axis, points)) return {};
+    // id: すべての履歴段階に共通の寸法UUID。
+    const QUuid id = QUuid::createUuid();
+    if (findObject(id)) return {};
+    // placement: 全段階で維持する絶対配置（実寸mm）。
+    const double placement = dimensionLinePosition(geometry.axis, points.front(), points.back(), geometry.offsetMm);
+    // commands: 全区間を検証するまで履歴には登録しないコマンド。
+    std::vector<std::unique_ptr<DocumentEditCommand>> commands;
+    // before: 直前の履歴段階の独立した図形状態。
+    std::unique_ptr<CadObject> before;
+    // count: 初区間から順に増やす測定点数。
+    for (std::size_t count = 2; count <= points.size(); ++count) {
+        // prefix: 同じ絶対位置に配置する、この履歴段階の点と区間。
+        auto prefix = geometry;
+        prefix.points.resize(count);
+        prefix.segmentIds.resize(count - 1);
+        prefix.offsetMm = placement - dimensionLinePosition(geometry.axis, points.front(), points[count - 1], 0);
+        updateDimensionExtensionSigns(prefix);
+        // data: 確定前の縮尺・座標検証に渡す値。
+        ShapeData data{id, std::move(prefix), {}};
+        data.layerId = m_activeLayerId;
+        if (!validShape(data)) return {};
+        // after: この段階の図形状態。次段階にも独立複製を作る。
+        auto after = makeCadObject(data);
+        // changes: 初区間は追加、その後は同一UUIDの更新。
+        std::vector<ShapeChange> changes;
+        changes.push_back({std::move(before), after->clone(), m_drawOrder.size()});
+        before = std::move(after);
+        commands.push_back(std::make_unique<DocumentEditCommand>(this, std::move(changes), tr("直列寸法の区間を追加")));
+    }
+    // guard: すべての確定区間を登録する間、通知中の編集を拒否する。
+    QScopedValueRollback<bool> guard(m_mutating, true);
+    // command: 検証済みの履歴を順に適用する。
+    for (auto &command : commands) m_history->push(command.release());
+    return id;
+}
+
 /// @copydoc DrawingDocument::prepareTranslation
 bool DrawingDocument::prepareTranslation(const QList<QUuid> &ids, QPointF delta,
                                          std::vector<ShapeChange> *changes) const

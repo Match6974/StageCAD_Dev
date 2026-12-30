@@ -42,6 +42,9 @@ public:
     /// @brief 有効な形状へ新しいUUIDを付けて追加する。不正値や再入時は空のUUIDを返す。
     /// @param geometryMm 配置前の形状データ。図形座標は実寸mm、文字サイズはpt。
     QUuid addShape(ShapeGeometry geometryMm);
+    /// @brief 有効な直列寸法を区間ごとの通常履歴として登録する。
+    /// @param geometry 点・区間の識別子と最終区間までの相対配置。
+    QUuid addDimensionChain(const DimensionGeometry &geometry);
     /// @brief 対象IDと移動後の形状を全件検証する。モデルは変更しない。
     /// @param ids 操作対象の図形UUID一覧。重複は一括操作でまとめて扱う。
     /// @param deltaMm 図形全体へ加える移動量（実寸mm）。

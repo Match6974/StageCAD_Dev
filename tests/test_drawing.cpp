@@ -967,6 +967,59 @@ private slots:
         QVERIFY(std::get<DimensionGeometry>(view.document()->shape(shape.id)->geometryMm) == data);
     }
 
+    /// @brief 直列作図の一時履歴と確定後の区間単位復元を検証する。
+    void chainDimensionKeepsPlacementAndSeparateHistory()
+    {
+        // settings/view: 作図と文書履歴を検証するビュー。
+        DrawingSettings settings;
+        DrawingView view(&settings);
+        view.setDimensionChain(true);
+        QVERIFY(view.setActiveTool(DrawingTool::Dimension));
+        QVERIFY(view.submitDrawingPoint({0, 0}));
+        QVERIFY(view.submitDrawingPoint({2000, 0}));
+        QVERIFY(view.submitDrawingPoint({1000, 1500}));
+        QVERIFY(view.restoreHistory(false)); // 配置を取り消してA・Bを残す。
+        QCOMPARE(view.draftPointCount(), 2);
+        QVERIFY(view.restoreHistory(true));
+        QVERIFY(view.submitDrawingPoint({5000, 1000}));
+        QVERIFY(!view.submitDrawingPoint({4000, 0}));
+        QVERIFY(view.restoreHistory(false));
+        QCOMPARE(view.draftPointCount(), 2);
+        QVERIFY(view.restoreHistory(true));
+        QCOMPARE(view.draftPointCount(), 3);
+        QVERIFY(!view.document()->canUndo());
+        QVERIFY(view.submitDrawingPoint({6000, 2000}));
+
+        // finish: 点を追加せずに直列を確定する右クリックのメニューイベント。
+        QContextMenuEvent finish(QContextMenuEvent::Mouse, QPoint(1, 1));
+        QApplication::sendEvent(view.viewport(), &finish);
+        QCOMPARE(view.document()->shapes().size(), 1);
+        // id: 区間数が変わっても維持する寸法のUUID。
+        const QUuid id = view.document()->shapes().first().id;
+        // position: 履歴時点ごとの絶対配置と区間数を確認する。
+        const auto position = [&view, &id](std::size_t count) {
+            const auto shape = view.document()->shape(id); // 復元された寸法。
+            QVERIFY(shape);
+            const auto &data = std::get<DimensionGeometry>(shape->geometryMm); // 区間と配置。
+            QCOMPARE(data.segmentIds.size(), count);
+            QCOMPARE(dimensionLinePosition(data.axis, data.points.front().positionMm,
+                                           data.points.back().positionMm, data.offsetMm), 1500.0);
+        };
+        position(3);
+        QVERIFY(view.document()->undo());
+        position(2);
+        QVERIFY(view.document()->undo());
+        position(1);
+        QVERIFY(view.document()->undo());
+        QVERIFY(!view.document()->shape(id));
+        QVERIFY(view.document()->redo());
+        position(1);
+        QVERIFY(view.document()->redo());
+        position(2);
+        QVERIFY(view.document()->redo());
+        position(3);
+    }
+
     /// @brief 外部文書の複数変更が一括通知され、個別通知前にシーンへ反映されることを検証する。
     void batchSceneSyncPreservesOrderAndItemIdentity()
     {

@@ -187,12 +187,41 @@ bool DrawingView::setActiveTool(DrawingTool tool)
         cancelDrawing();
         m_panning = false;
         m_activeTool = tool;
-        m_drawingTool = makeCadTool(tool);
+        m_drawingTool = makeCadTool(tool, m_dimensionChain);
         updateInteractionCursor();
         emit activeToolChanged(tool);
         notifyDrawingState();
     }
     return true;
+}
+
+/// @copydoc DrawingView::setDimensionChain
+void DrawingView::setDimensionChain(bool chain)
+{
+    if (m_dimensionChain == chain) return;
+    m_dimensionChain = chain;
+    if (m_activeTool == DrawingTool::Dimension) {
+        cancelDrawing();
+        m_drawingTool = makeCadTool(m_activeTool, chain);
+    }
+}
+
+/// @copydoc DrawingView::canRestoreHistory
+bool DrawingView::canRestoreHistory(bool redo) const
+{
+    if (m_drawingTool && m_drawingTool->hasDraftHistory()) return m_drawingTool->canRestoreDraft(redo);
+    return redo ? m_document->canRedo() : m_document->canUndo();
+}
+
+/// @copydoc DrawingView::restoreHistory
+bool DrawingView::restoreHistory(bool redo)
+{
+    if (m_drawingTool && m_drawingTool->hasDraftHistory()) {
+        if (!m_drawingTool->restoreDraft(redo)) return false;
+        notifyDrawingState();
+        return true;
+    }
+    return redo ? m_document->redo() : m_document->undo();
 }
 
 /// @brief 現在のツールが図形または文字の作成ツールかを返す。
@@ -410,8 +439,15 @@ bool DrawingView::deleteSelectedShapes()
 /// @param event Qtから渡された入力または画面更新のイベント。
 void DrawingView::contextMenuEvent(QContextMenuEvent *event)
 {
-    if (m_activeTool == DrawingTool::Dimension && draftPointCount() != 0) {
-        cancelDrawing();
+    if (m_activeTool == DrawingTool::Dimension && m_drawingTool->hasDraftHistory()) {
+        // geometry: 配置済みの直列寸法だけを右クリックで確定する。
+        const auto geometry = m_drawingTool->finishDimension(std::nullopt);
+        if (geometry) {
+            if (!m_document->addDimensionChain(*geometry).isNull()) {
+                cancelDrawing();
+                emit shapeCreated(DrawingTool::Dimension);
+            }
+        } else cancelDrawing();
         event->accept();
         return;
     }
@@ -734,6 +770,16 @@ void DrawingView::mouseDoubleClickEvent(QMouseEvent *event)
     }
     if (!m_picking && m_drawingEnabled && m_document->canCreateShape() && isDrawingTool() && event->button() == Qt::LeftButton) {
         m_drawPressed = false; m_ignoreDrawingRelease = true;
+        if (m_activeTool == DrawingTool::Dimension && m_dimensionChain) {
+            // input: 確定を要求するダブルクリックの実寸座標と画面変換。
+            const ToolInput input{mapToScene(event->position().toPoint()), false, viewportTransform()};
+            // geometry: 測定方向、追加点の妥当性、配置が確定している寸法候補。
+            const auto geometry = m_drawingTool->finishDimension(input);
+            if (geometry && !m_document->addDimensionChain(*geometry).isNull()) {
+                cancelDrawing();
+                emit shapeCreated(DrawingTool::Dimension);
+            }
+        }
         if (m_activeTool == DrawingTool::Polygon && draftPointCount() != 0) {
             // point: 用紙中心基準の実寸座標（mm）。
             const QPointF point = mapToScene(event->pos());
@@ -761,6 +807,18 @@ void DrawingView::keyPressEvent(QKeyEvent *event)
             event->accept(); return;
         }
         if (event->key() == Qt::Key_Delete) { deleteSelectedShapes(); event->accept(); return; }
+    }
+    if (m_drawingEnabled && m_activeTool == DrawingTool::Dimension && m_drawingTool->hasDraftHistory()) {
+        if (event->key() == Qt::Key_Escape) {
+            cancelDrawing();
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete) {
+            restoreHistory(false);
+            event->accept();
+            return;
+        }
     }
     if (m_drawingEnabled && draftPointCount() != 0) {
         if (event->key() == Qt::Key_Escape) {
