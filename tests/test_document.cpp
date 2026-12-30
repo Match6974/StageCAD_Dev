@@ -51,6 +51,38 @@ private slots:
         QCOMPARE(formatDimension(2500, format).note, QStringLiteral("注記"));
     }
 
+    /// @brief 真円の候補と多角形頂点IDの安定性を確認する。
+    void dimensionReferencesUseStableTargets()
+    {
+        DrawingDocument document;
+        CircleGeometry circle;
+        circle.radiusMm = 20;
+        const auto circleId = document.addShape(circle);
+        QVERIFY(!circleId.isNull());
+        const auto snap = snapDimensionPoint(document, {20, 0}, QTransform());
+        QVERIFY(snap);
+        QCOMPARE(snap->reference.shapeId, circleId);
+        auto arc = *document.shape(circleId);
+        std::get<CircleGeometry>(arc.geometryMm).sweepAngleDeg = 180;
+        QVERIFY(document.updateShape(arc));
+        QVERIFY(!snapDimensionPoint(document, {20, 0}, QTransform()));
+        QVERIFY(document.undo());
+        QVERIFY(snapDimensionPoint(document, {20, 0}, QTransform()));
+
+        const auto polygon = document.addShape(QPolygonF{{100,0}, {120,0}, {120,20}});
+        QVERIFY(!polygon.isNull());
+        const auto vertex = snapDimensionPoint(document, {100, 0}, QTransform());
+        QVERIFY(vertex);
+        QCOMPARE(vertex->reference.kind, DimensionTargetKind::PolygonVertex);
+        auto changed = *document.shape(polygon);
+        auto &coordinates = std::get<QPolygonF>(changed.geometryMm);
+        coordinates.prepend({90, 0});
+        changed.polygonVertexIds.prepend(QUuid::createUuid());
+        QVERIFY(document.updateShape(changed));
+        QCOMPARE(resolveDimensionReference(*document.shape(polygon), vertex->reference),
+                 std::optional{QPointF(100, 0)});
+    }
+
     /// @brief 連動更新と参照解除が図形の編集と同じ履歴で復元されることを確認する。
     void dimensionAssociationsFollowMoveAndDelete()
     {

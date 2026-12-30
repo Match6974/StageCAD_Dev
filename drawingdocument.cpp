@@ -591,6 +591,7 @@ QUuid DrawingDocument::addDimensionChain(const DimensionGeometry &geometry)
     for (std::size_t count = 2; count <= points.size(); ++count) {
         // prefix: 同じ絶対位置に配置する、この履歴段階の点と区間。
         auto prefix = geometry;
+        prefix.chain = true;
         prefix.points.resize(count);
         prefix.segmentIds.resize(count - 1);
         prefix.offsetMm = placement - dimensionLinePosition(geometry.axis, points.front(), points[count - 1], 0);
@@ -803,7 +804,7 @@ bool DrawingDocument::editDimensions(const QList<QUuid> &ids, const std::functio
             const auto before = geometry;
             edit(geometry);
             if (geometry.points.size() != before.points.size() || geometry.segmentIds != before.segmentIds
-                || geometry.axis != before.axis) return false;
+                || geometry.axis != before.axis || geometry.chain != before.chain) return false;
             for (std::size_t index = 0; index < before.points.size(); ++index) {
                 const auto &original = before.points[index];
                 const auto &point = geometry.points[index];

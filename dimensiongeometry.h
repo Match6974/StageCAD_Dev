@@ -82,6 +82,9 @@ struct DimensionPoint
 /// @brief 標準・直列寸法で共有する確定状態。
 struct DimensionGeometry
 {
+    bool chain = false; // 1区間でも直列モードで作成した寸法を識別する。
+    std::optional<bool> arrowMarker; // 未指定なら適用中の規格に従う。
+    std::optional<double> markerSizeMm; // 用紙上の丸半径または矢印長。
     DimensionAxis axis = DimensionAxis::Horizontal; // 確定後に維持する測定方向。
     std::vector<DimensionPoint> points; // 入力順で保持する共有測定点。
     std::vector<QUuid> segmentIds; // 隣接する測定点間の安定した区間ID。

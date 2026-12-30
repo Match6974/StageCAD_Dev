@@ -33,11 +33,23 @@ DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *s
     connect(reset, &QPushButton::clicked, this, [this] {
         edit([](auto &g) {
             g.extension = {};
+            g.arrowMarker.reset();
+            g.markerSizeMm.reset();
             g.text = {};
             g.segmentText.clear();
             for (auto &point : g.points) point.extension = {};
         });
     });
+    addField(tr("端点形状"), [](const auto &g) {
+        return g.arrowMarker ? 1 + int(*g.arrowMarker) : 0;
+    }, [](auto &g, const auto &v) {
+        g.arrowMarker = v.toInt() ? std::optional{v.toInt() == 2} : std::nullopt;
+    }, {tr("規格に従う"), tr("丸"), tr("矢印")});
+    addField(tr("端点寸法 (用紙mm)"), [](const auto &g) {
+        return g.markerSizeMm ? QVariant(*g.markerSizeMm) : QVariant(QString());
+    }, [](auto &g, const auto &v) {
+        g.markerSizeMm = v.isValid() ? std::optional{v.toDouble()} : std::nullopt;
+    }, {}, true, false, true);
     addField(tr("表示単位"), [](const auto &g) { return int(g.format.unit); },
              [](auto &g, const auto &v) { g.format.unit = DimensionUnit(v.toInt()); }, {"mm", "cm", "m"});
     addField(tr("小数点以下"), [](const auto &g) { return g.format.decimals; },
@@ -53,25 +65,39 @@ DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *s
              [](auto &g, const auto &v) { g.format.suffix = v.toString(); });
     addField(tr("注記"), [](const auto &g) { return g.format.note; },
              [](auto &g, const auto &v) { g.format.note = v.toString(); });
-    for (bool horizontal : {true, false}) {
-        auto *delta = new QLineEdit(this);
-        m_form->addRow(horizontal ? tr("ΔX (mm)") : tr("ΔY (mm)"), delta);
-        connect(delta, &QLineEdit::editingFinished, this, [this, delta, horizontal] {
-            if (!delta->isModified()) return;
+    auto *deltaX = new QLineEdit(this);
+    auto *deltaY = new QLineEdit(this);
+    m_form->addRow(tr("ΔX (mm)"), deltaX);
+    m_form->addRow(tr("ΔY (mm)"), deltaY);
+    auto *applyMove = new QPushButton(tr("相対移動を適用"), this);
+    m_form->addRow(applyMove);
+    const auto applyDelta = [this, deltaX, deltaY] {
+        QPointF delta;
+        for (auto *field : {deltaX, deltaY}) {
+            if (!field->isEnabled() || field->text().trimmed().isEmpty()) continue;
             bool ok = false;
-            const double distance = QLocale().toDouble(delta->text(), &ok);
-            if (ok && std::isfinite(distance)) move(horizontal, distance);
-            else m_error->setText(tr("有効な数値を入力してください。"));
-            delta->clear();
-        });
-        m_refreshFields.append([delta, horizontal](const auto &values) {
-            delta->setEnabled(std::any_of(values.begin(), values.end(), [horizontal](const auto &g) {
-                return (g.axis == DimensionAxis::Vertical) == horizontal ||
-                    std::none_of(g.points.begin(), g.points.end(), [](const auto &p) { return p.reference.has_value(); });
+            const double value = QLocale().toDouble(field->text(), &ok);
+            if (!ok || !std::isfinite(value)) {
+                m_error->setText(tr("有効な数値を入力してください。"));
+                return;
+            }
+            if (field == deltaX) delta.setX(value);
+            else delta.setY(value);
+        }
+        if (!delta.isNull()) move(delta);
+    };
+    connect(applyMove, &QPushButton::clicked, this, applyDelta);
+    connect(deltaX, &QLineEdit::returnPressed, this, applyDelta);
+    connect(deltaY, &QLineEdit::returnPressed, this, applyDelta);
+    m_refreshFields.append([deltaX, deltaY](const auto &values) {
+        for (auto *field : {deltaX, deltaY}) {
+            field->setEnabled(std::any_of(values.begin(), values.end(), [&](const auto &g) {
+                return (g.axis == DimensionAxis::Vertical) == (field == deltaX) ||
+                    std::none_of(g.points.begin(), g.points.end(), [](const auto &point) { return point.reference.has_value(); });
             }));
-            delta->clear();
-        });
-    }
+            field->clear();
+        }
+    });
     addField(tr("オフセット (mm)"), [](const auto &g) { return g.offsetMm; },
              [](auto &g, const auto &v) { g.offsetMm = v.toDouble(); }, {}, true);
     auto *intervalRow = new QWidget(this);
@@ -168,7 +194,7 @@ DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *s
                  }, [this, member](auto &g, const auto &v) {
                      g.points.at(m_point->currentIndex()).extension.*member = v.isValid()
                          ? std::optional{v.toDouble()} : std::nullopt;
-                 }, {}, true, true);
+                 }, {}, true, true, true);
     }
     auto *unlink = new QPushButton(tr("測定点の連動を解除"), this);
     m_form->addRow(unlink);
@@ -187,7 +213,7 @@ DimensionPanel::DimensionPanel(DrawingDocument *document, ShapeSelectionModel *s
 }
 
 void DimensionPanel::addField(const QString &title, Read read, Write write, const QStringList &choices,
-                              bool numeric, bool single)
+                              bool numeric, bool single, bool optional)
 {
     if (!choices.isEmpty()) {
         auto *editor = new QComboBox(this);
@@ -209,13 +235,13 @@ void DimensionPanel::addField(const QString &title, Read read, Write write, cons
     }
     auto *editor = new QLineEdit(this);
     m_form->addRow(title, editor);
-    connect(editor, &QLineEdit::editingFinished, this, [this, editor, write, numeric] {
+    connect(editor, &QLineEdit::editingFinished, this, [this, editor, write, numeric, optional] {
         if (!editor->isModified()) return;
         QVariant value = editor->text();
         if (numeric) {
             bool ok = false;
             const double number = QLocale().toDouble(editor->text(), &ok);
-            if (editor->text().isEmpty()) value.clear();
+            if (optional && editor->text().trimmed().isEmpty()) value.clear();
             else if (ok && std::isfinite(number)) value = number;
             else {
                 refresh();
@@ -322,10 +348,9 @@ void DimensionPanel::edit(const std::function<void(DimensionGeometry &)> &write)
     if (!ok) m_error->setText(tr("寸法の設定を適用できません。"));
 }
 
-void DimensionPanel::move(bool horizontal, double distance)
+void DimensionPanel::move(QPointF delta)
 {
     if (!m_selection || !m_document || dimensions().isEmpty()) return;
-    const bool ok = m_document->translateShapes(m_selection->selectedIds(),
-                                                horizontal ? QPointF(distance, 0) : QPointF(0, distance));
+    const bool ok = m_document->translateShapes(m_selection->selectedIds(), delta);
     if (!ok) m_error->setText(tr("指定された量では移動できません。"));
 }

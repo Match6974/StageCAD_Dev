@@ -143,7 +143,8 @@ bool equalText(const DimensionTextOverride &a, const DimensionTextOverride &b)
 /// @copydoc operator==(const DimensionGeometry &, const DimensionGeometry &)
 bool operator==(const DimensionGeometry &first, const DimensionGeometry &second)
 {
-    if (first.axis != second.axis || first.offsetMm != second.offsetMm || first.preset != second.preset
+    if (first.chain != second.chain || first.arrowMarker != second.arrowMarker
+        || first.markerSizeMm != second.markerSizeMm || first.axis != second.axis || first.offsetMm != second.offsetMm || first.preset != second.preset
         || !equalExtension(first.extension, second.extension) || !equalText(first.text, second.text)
         || first.segmentText.size() != second.segmentText.size()
         || first.segmentIds != second.segmentIds || first.points.size() != second.points.size()) return false;

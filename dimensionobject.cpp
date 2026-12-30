@@ -39,7 +39,8 @@ bool DimensionObject::hasValidGeometry(double scale) const
 {
     if (!std::isfinite(scale) || scale <= 0 || !std::isfinite(m_geometry.offsetMm)
         || m_geometry.points.size() < 2 || m_geometry.segmentIds.size() != m_geometry.points.size() - 1
-        || m_geometry.format.decimals < 0 || m_geometry.format.decimals > 6) return false;
+        || m_geometry.format.decimals < 0 || m_geometry.format.decimals > 6
+        || !std::isfinite(m_geometry.markerSizeMm.value_or(0)) || m_geometry.markerSizeMm.value_or(0) < 0) return false;
     // validExtension: 用紙上の補助線間隔と突出量は有限の非負値に限る。
     const auto validExtension = [](const DimensionExtensionOverride &extension) {
         const double gap = extension.gapMm.value_or(0);
@@ -96,7 +97,9 @@ QPainterPath dimensionPath(const DimensionGeometry &geometry, double scale)
     QPainterPath strokes, dotted;
     if (geometry.points.size() < 2 || !std::isfinite(scale) || scale <= 0) return strokes;
     // style: 保存されたプリセット版から取得した外観。
-    const auto style = styleFor(geometry.preset);
+    auto style = styleFor(geometry.preset);
+    style.arrow = geometry.arrowMarker.value_or(style.arrow);
+    style.markerMm = geometry.markerSizeMm.value_or(style.markerMm);
     // line: 測定軸に直角な方向の配置（実寸mm）。
     const double line = dimensionLinePosition(geometry.axis, geometry.points.front().positionMm,
                                              geometry.points.back().positionMm, geometry.offsetMm);
@@ -188,10 +191,10 @@ QPainterPath dimensionPath(const DimensionGeometry &geometry, double scale)
     QPainterPathStroker stroker;
     stroker.setWidth(0.18 * scale);
     result.addPath(stroker.createStroke(strokes));
-    // 極端な用紙寸法では過大な点線パスの生成を抑える。
-    if (dotted.length() / scale < 5000) {
-        stroker.setDashPattern(Qt::DotLine);
-    }
+    // 点線の総延長が大きい場合は、点線を維持しながら空白間隔を広げる。
+    const double paperLength = dotted.length() / scale;
+    if (paperLength <= 5000) stroker.setDashPattern(Qt::DotLine);
+    else stroker.setDashPattern({1, 2 * paperLength / 5000});
     result.addPath(stroker.createStroke(dotted));
     return result;
 }

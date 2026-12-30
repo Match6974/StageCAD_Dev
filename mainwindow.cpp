@@ -245,6 +245,10 @@ MainWindow::MainWindow(QWidget *parent)
     unit->setObjectName("dimensionUnit");
     unit->addItems({tr("複数の値"), "mm", "cm", "m"});
     auto *unitAction = m_toolOptionsToolbar->addWidget(unit);
+    auto *presetChoice = new QComboBox(m_toolOptionsToolbar);
+    presetChoice->setObjectName("dimensionPreset");
+    presetChoice->addItems({tr("複数の値"), tr("StageCAD標準"), tr("JIS風（暫定）"), tr("ISO風（暫定）")});
+    auto *presetAction = m_toolOptionsToolbar->addWidget(presetChoice);
     auto *setup = new QPushButton(tr("寸法設定…"), m_toolOptionsToolbar);
     auto *setupAction = m_toolOptionsToolbar->addWidget(setup);
     auto *dimensionDocument = m_drawingView->document();
@@ -253,21 +257,31 @@ MainWindow::MainWindow(QWidget *parent)
         const auto ids = dimensionSelection->selectedIds();
         const bool creating = m_drawingView->activeTool() == DrawingTool::Dimension;
         unitAction->setVisible(creating || !ids.isEmpty());
+        presetAction->setVisible(creating || !ids.isEmpty());
         setupAction->setVisible(creating);
         std::optional<DimensionUnit> common;
         bool mixed = false;
+        std::optional<DimensionPreset> commonPreset;
+        bool mixedPresets = false;
         for (const auto &id : ids) {
             const auto data = dimensionDocument->shape(id);
             const auto *geometry = data ? std::get_if<DimensionGeometry>(&data->geometryMm) : nullptr;
             if (!geometry) {
                 unit->setCurrentIndex(0);
                 unit->setEnabled(false);
+                presetChoice->setCurrentIndex(0);
+                presetChoice->setEnabled(false);
                 return;
             }
             if (common && *common != geometry->format.unit) mixed = true;
             common = geometry->format.unit;
+            if (commonPreset && *commonPreset != geometry->preset) mixedPresets = true;
+            commonPreset = geometry->preset;
         }
         unit->setEnabled(true);
+        presetChoice->setEnabled(true);
+        presetChoice->setCurrentIndex(mixedPresets ? 0
+            : int(commonPreset.value_or(dimensionDocument->dimensionDefaults().preset)) + 1);
         unit->setCurrentIndex(mixed ? 0 : int(common.value_or(dimensionDocument->dimensionDefaults().format.unit)) + 1);
     };
     connect(m_drawingView, &DrawingView::activeToolChanged, this, refreshDimensionOptions);
@@ -288,6 +302,16 @@ MainWindow::MainWindow(QWidget *parent)
             dimensionDocument->editDimensions(ids, [selected](auto &geometry) { geometry.format.unit = selected; });
         }
         refreshDimensionOptions();
+    });
+    connect(presetChoice, &QComboBox::activated, this, [=, this](int index) {
+        if (index > 0) {
+            const auto selected = DimensionPreset(index - 1);
+            const auto ids = dimensionSelection->selectedIds();
+            if (ids.isEmpty()) dimensionDocument->setDimensionDefaults(dimensionDocument->dimensionDefaults().format, selected);
+            else dimensionDocument->editDimensions(ids, [selected](auto &geometry) { geometry.preset = selected; });
+        }
+        refreshDimensionOptions();
+        m_drawingView->viewport()->update();
     });
     connect(setup, &QPushButton::clicked, this, [=, this] {
         QDialog dialog(this);

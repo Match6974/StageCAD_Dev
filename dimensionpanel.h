@@ -29,11 +29,11 @@ private:
     using Read = std::function<QVariant(const DimensionGeometry &)>;
     using Write = std::function<void(DimensionGeometry &, const QVariant &)>;
     void addField(const QString &title, Read read, Write write, const QStringList &choices = {},
-                  bool numeric = false, bool single = false);
+                  bool numeric = false, bool single = false, bool optional = false);
     void refresh();
     QList<DimensionGeometry> dimensions() const;
     void edit(const std::function<void(DimensionGeometry &)> &write);
-    void move(bool horizontal, double distance);
+    void move(QPointF delta);
     QPointer<DrawingDocument> m_document; // 文書は所有しない。
     QPointer<ShapeSelectionModel> m_selection; // 選択モデルは所有しない。
     QFormLayout *m_form; // 寸法情報の全項目を配置する。

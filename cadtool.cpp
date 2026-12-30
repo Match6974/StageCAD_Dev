@@ -251,7 +251,19 @@ private:
     std::optional<ShapeGeometry> preview(bool constrainLine) const override
     {
         Q_UNUSED(constrainLine);
-        if (m_fixedAxis) return geometry(*m_fixedAxis, m_placementMm, false);
+        if (m_fixedAxis) {
+            auto result = geometry(*m_fixedAxis, m_placementMm, false);
+            if (hover()) {
+                std::vector<QPointF> candidate(points().begin(), points().end());
+                candidate.push_back(*hover());
+                if (canCreateDimension(*m_fixedAxis, candidate)) {
+                    result.points.push_back({{}, *hover()});
+                    result.offsetMm = m_placementMm - dimensionLinePosition(*m_fixedAxis, candidate.front(),
+                                                                             candidate.back(), 0);
+                }
+            }
+            return result;
+        }
         if (!m_axis || !hover() || points().size() != 2) return std::nullopt;
         return geometry(*m_axis, *m_axis == DimensionAxis::Horizontal ? hover()->y() : hover()->x(), false);
     }
@@ -289,6 +301,7 @@ private:
         // result: 配置を相対オフセットに分離した寸法候補。
         DimensionGeometry result;
         result.axis = axis;
+        result.chain = m_chain;
         // point: 入力順を維持する測定点（実寸mm）。
         for (const QPointF point : points()) {
             if (allocateIds && !result.points.empty()) result.segmentIds.push_back(QUuid::createUuid());

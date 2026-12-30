@@ -252,6 +252,8 @@ QString DrawingView::drawingHint() const
     if (m_activeTool == DrawingTool::Dimension) {
         if (draftPointCount() == 0) return tr("寸法の測定始点を指定してください。");
         if (draftPointCount() == 1) return tr("寸法の測定終点を指定してください。");
+        if (m_dimensionChain && m_drawingTool->acceptsDimensionSnap())
+            return tr("測定点を追加できます。ダブルクリックまたは右クリックで確定します。");
         return tr("寸法線の配置位置を指定してください。Escで中止します。");
     }
     if (m_activeTool == DrawingTool::Polygon)
