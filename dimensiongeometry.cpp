@@ -1,0 +1,118 @@
+/**
+ * @file dimensiongeometry.cpp
+ * @brief 寸法線の実寸幾何と表示用の数値変換を実装する。
+ */
+#include "dimensiongeometry.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+// kAxisToleranceMm: 同軸と新規区間の判定に限って用いる暫定許容誤差。
+constexpr double kAxisToleranceMm = 0.000001;
+// kDirectionThresholdPx: 方向変更に必要な画面上の距離成分差。
+constexpr double kDirectionThresholdPx = 5;
+
+/// @brief 測定方向の座標成分を返す。
+/// @param axis 寸法方向。
+/// @param point 測定点（実寸mm）。
+double along(DimensionAxis axis, QPointF point)
+{
+    return axis == DimensionAxis::Horizontal ? point.x() : point.y();
+}
+
+/// @brief 寸法線に直角な座標成分を返す。
+/// @param axis 寸法方向。
+/// @param point 測定点（実寸mm）。
+double across(DimensionAxis axis, QPointF point)
+{
+    return axis == DimensionAxis::Horizontal ? point.y() : point.x();
+}
+}
+
+/// @copydoc dimensionDirection
+std::optional<DimensionAxis> dimensionDirection(QPointF firstMm, QPointF lastMm,
+                                                QPointF cursorFromMidpointPx,
+                                                std::optional<DimensionAxis> previous)
+{
+    // sameX/sameY: 判定のみに許容誤差を使い、元座標は維持する。
+    const bool sameX = std::abs(firstMm.x() - lastMm.x()) <= kAxisToleranceMm;
+    const bool sameY = std::abs(firstMm.y() - lastMm.y()) <= kAxisToleranceMm;
+    if (sameX && sameY) return std::nullopt;
+    if (sameY) return DimensionAxis::Horizontal;
+    if (sameX) return DimensionAxis::Vertical;
+    // difference: 中点からの縦距離と横距離の差（px）。
+    const double difference = std::abs(cursorFromMidpointPx.y()) - std::abs(cursorFromMidpointPx.x());
+    if (previous && std::abs(difference) < kDirectionThresholdPx) return previous;
+    return difference >= 0 ? DimensionAxis::Horizontal : DimensionAxis::Vertical;
+}
+
+/// @copydoc dimensionDistance
+double dimensionDistance(DimensionAxis axis, QPointF firstMm, QPointF lastMm)
+{
+    return std::abs(along(axis, lastMm) - along(axis, firstMm));
+}
+
+/// @copydoc canCreateDimension
+bool canCreateDimension(DimensionAxis axis, const std::vector<QPointF> &pointsMm)
+{
+    if (pointsMm.size() < 2) return false;
+    // increasing: 最初の区間が確立した測定軸上の増減方向。
+    const bool increasing = along(axis, pointsMm[1]) > along(axis, pointsMm[0]);
+    // index: 各区間の終点の番号。
+    for (std::size_t index = 1; index < pointsMm.size(); ++index) {
+        // delta: 区間の符号付き投影距離（実寸mm）。
+        const double delta = along(axis, pointsMm[index]) - along(axis, pointsMm[index - 1]);
+        if (!std::isfinite(delta) || (increasing ? delta : -delta) <= kAxisToleranceMm) return false;
+    }
+    return true;
+}
+
+/// @copydoc dimensionLinePosition
+double dimensionLinePosition(DimensionAxis axis, QPointF firstMm, QPointF lastMm, double offsetMm)
+{
+    return (across(axis, firstMm) + across(axis, lastMm)) / 2 + offsetMm;
+}
+
+/// @copydoc dimensionExtension
+QLineF dimensionExtension(DimensionAxis axis, QPointF pointMm, double linePositionMm,
+                          double gapMm, double projectionMm, double scale, int previousSign)
+{
+    // delta: 測定点から寸法線までの符号付き距離（実寸mm）。
+    const double delta = linePositionMm - across(axis, pointMm);
+    // sign: 交点を越えて延長する方向。一致時は直前方向または上・右。
+    const int sign = delta == 0 ? (previousSign < 0 ? -1 : 1) : (delta < 0 ? -1 : 1);
+    // unit: 補助線の方向ベクトル。
+    const QPointF unit = axis == DimensionAxis::Horizontal ? QPointF(0, sign) : QPointF(sign, 0);
+    // gap: 測定点から交点までに制限した開始間隔（実寸mm）。
+    const double gap = std::min(gapMm * scale, std::abs(delta));
+    return {pointMm + unit * gap, pointMm + unit * (std::abs(delta) + projectionMm * scale)};
+}
+
+/// @copydoc formatDimension
+DimensionLabel formatDimension(double distanceMm, const DimensionFormat &format)
+{
+    if (!format.showValue) return {{}, format.note};
+    // divisor: 実寸mmを表示単位へ換算する除数。
+    double divisor = 1;
+    // symbol: 表示単位の記号。
+    QString symbol = QStringLiteral("mm");
+    if (format.unit == DimensionUnit::Centimeter) {
+        divisor = 10;
+        symbol = QStringLiteral("cm");
+    } else if (format.unit == DimensionUnit::Meter) {
+        divisor = 1000;
+        symbol = QStringLiteral("m");
+    }
+    // decimals: 固定表示に使用する小数点以下の桁数。
+    const int decimals = std::clamp(format.decimals, 0, 6);
+    // factor: 表示単位で指定桁に四捨五入するための倍率。
+    const double factor = std::pow(10.0, decimals);
+    // rounded: 表示だけに使用する丸め済み数値。
+    const double rounded = std::round(distanceMm / divisor * factor) / factor;
+    // value: 数値の前後に単位・付加文字列を指定の順に連結する。
+    QString value = format.prefix + QString::number(rounded, 'f', decimals);
+    if (format.showUnit) value += QLatin1Char(' ') + symbol;
+    if (!format.suffix.isEmpty()) value += QLatin1Char(' ') + format.suffix;
+    return {value, format.note};
+}

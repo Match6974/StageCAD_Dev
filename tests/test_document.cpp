@@ -5,6 +5,7 @@
 
 #include "cadobject.h"
 #include "drawingdocument.h"
+#include "dimensiongeometry.h"
 #include <QSignalSpy>
 #include <QTest>
 #include <limits>
@@ -13,6 +14,42 @@
 class DocumentTests : public QObject {
     Q_OBJECT
 private slots:
+    /// @brief D-01の方向境界、投影距離、直列配置とD-04の表示書式を検証する。
+    void dimensionGeometryAndFormat()
+    {
+        // first/last: 斜めに離れた測定点（実寸mm）。
+        const QPointF first(0, 0), last(2000, 1000);
+        QCOMPARE(dimensionDirection(first, last, {10, 10}), std::optional{DimensionAxis::Horizontal});
+        QCOMPARE(dimensionDirection(first, last, {14, 10}, DimensionAxis::Horizontal),
+                 std::optional{DimensionAxis::Horizontal});
+        QCOMPARE(dimensionDirection(first, last, {15, 10}, DimensionAxis::Horizontal),
+                 std::optional{DimensionAxis::Vertical});
+        QCOMPARE(dimensionDirection(first, {2000, 0.000001}, {20, 0}),
+                 std::optional{DimensionAxis::Horizontal});
+        QVERIFY(!dimensionDirection(first, {0.000001, 0.000001}, {}));
+        QCOMPARE(dimensionDistance(DimensionAxis::Horizontal, last, first), 2000.0);
+        QVERIFY(canCreateDimension(DimensionAxis::Horizontal, {{10,0}, {5,0}, {0,0}}));
+        QVERIFY(!canCreateDimension(DimensionAxis::Horizontal, {{10,0}, {5,0}, {7,0}}));
+        QCOMPARE(dimensionLinePosition(DimensionAxis::Horizontal, first, last, 1000), 1500.0);
+        QCOMPARE(dimensionExtension(DimensionAxis::Horizontal, first, 500, 3, 1, 200, 0),
+                 QLineF(0, 500, 0, 700));
+        QCOMPARE(dimensionExtension(DimensionAxis::Horizontal, first, 0, 3, 1, 50, -1),
+                 QLineF(0, 0, 0, -50));
+
+        // format: 用紙表示の文字列にだけ適用する設定。
+        DimensionFormat format;
+        format.unit = DimensionUnit::Meter;
+        format.decimals = 2;
+        format.showUnit = true;
+        format.prefix = QStringLiteral("約");
+        format.suffix = QStringLiteral("程度");
+        format.note = QStringLiteral("注記");
+        QCOMPARE(formatDimension(2500, format).value, QStringLiteral("約2.50 m 程度"));
+        format.showValue = false;
+        QVERIFY(formatDimension(2500, format).value.isEmpty());
+        QCOMPARE(formatDimension(2500, format).note, QStringLiteral("注記"));
+    }
+
     /// @brief 派生図形の複製が識別子・形状を維持し、元の配置から独立することを検証する。
     void clonedCadObjectsPreserveIdentityAndGeometry()
     {
