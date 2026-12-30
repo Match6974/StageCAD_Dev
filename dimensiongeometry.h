@@ -29,11 +29,30 @@ struct DimensionFormat
     QString note; // 数値とは独立した注記。
 };
 
+/// @brief 図形のどの測定点を参照するかを表す種別。
+enum class DimensionTargetKind { Line, Rectangle, Circle, PolygonVertex, PolygonEdge };
+
+/// @brief 図形UUIDと安定した図形内の測定点指定。
+struct DimensionReference
+{
+    QUuid shapeId; // 連動対象の図形UUID。
+    DimensionTargetKind kind; // 参照先の図形と測定点の分類。
+    int role = 0; // 線の端点や円の方位など、形状に固有の役割。
+    QUuid firstVertex; // 多角形の頂点または辺の一端。
+    QUuid lastVertex; // 多角形の辺の他端。単独頂点では空。
+};
+
+/// @brief 二つの参照が同じ図形内の候補を指すか確認する。
+/// @param first 比較元の参照。
+/// @param second 比較先の参照。
+bool operator==(const DimensionReference &first, const DimensionReference &second);
+
 /// @brief 寸法内で識別できる測定点。
 struct DimensionPoint
 {
     QUuid id; // 点の安定した識別子。
     QPointF positionMm; // 配置移動量を加える前の測定点（実寸mm）。
+    std::optional<DimensionReference> reference; // 非連動点では未設定。
     int extensionSign = 0; // 一致時に使用する直前の補助線方向。未設定は0。
 };
 

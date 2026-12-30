@@ -28,6 +28,7 @@ private:
     /// @copydoc CadObject::hasValidGeometry
     bool hasValidGeometry(double textModelScale) const override;
 
+    QList<QUuid> m_vertexIds; // 測定点参照に用いる頂点の安定ID。
     QPolygonF m_geometry; // 配置を加える前の順序付き頂点列。
     bool m_closed; // 終点と始点を結ぶ場合はtrue。
 };

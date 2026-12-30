@@ -17,6 +17,7 @@ struct ToolInput
     QPointF pointMm; // 指定点の実寸座標（mm）。
     bool constrainLine = false; // 直線の角度を制限する入力。
     QTransform worldToViewport; // 実寸から画面pxへの変換。
+    std::optional<DimensionReference> reference; // 寸法測定点の連動候補。
 };
 
 /// @brief 点入力の結果。文書への登録や文字入力は呼び出し側が実行する。
@@ -51,6 +52,8 @@ public:
     virtual void pointerMoved(ToolInput input);
     /// @brief 未確定の点とカーソル位置を破棄する。
     virtual void cancel();
+    /// @brief 寸法の一時履歴が文書履歴に優先するかを返す。
+    virtual bool acceptsDimensionSnap() const { return false; }
     /// @brief 寸法の一時履歴が文書履歴に優先するかを返す。
     virtual bool hasDraftHistory() const { return false; }
     /// @brief 寸法の一時履歴を指定方向に操作できるかを返す。

@@ -7,6 +7,8 @@
 #include "drawingsettings.h"
 #include "drawingdocument.h"
 #include "cadtool.h"
+#include "dimensionassociation.h"
+#include "cadobject.h"
 #include "scenesynchronizer.h"
 #include "shapeselectionmodel.h"
 
@@ -266,6 +268,7 @@ void DrawingView::notifyDrawingState()
 void DrawingView::cancelDrawing()
 {
     if (m_drawingTool) m_drawingTool->cancel();
+    m_dimensionSnap.reset();
     m_drawPressed = false; m_drawShift = false;
     notifyDrawingState();
 }
@@ -288,6 +291,24 @@ bool DrawingView::nearDraftVertex(QPointF point, QPointF vertex) const
     return QLineF(viewportTransform().map(point), viewportTransform().map(vertex)).length() <= 6;
 }
 
+/// @copydoc DrawingView::drawingInput
+ToolInput DrawingView::drawingInput(QPointF point, bool constrainLine)
+{
+    // input: 作図ツールが扱う実寸座標と変換。
+    ToolInput input{point, constrainLine, viewportTransform(), {}};
+    m_dimensionSnap.reset();
+    if (!m_drawingTool || !m_drawingTool->acceptsDimensionSnap()) return input;
+    // hit: 画面上の許容距離で取得した測定点。連動設定は吸着とは独立。
+    const auto hit = snapDimensionPoint(*m_document, point, input.worldToViewport);
+    if (!hit) return input;
+    m_dimensionSnap = input.pointMm = hit->positionMm;
+    const auto *target = m_document->findObject(hit->reference.shapeId); // 参照先の所属の判定。
+    if (m_dimensionLinking && target && target->layerId() == m_document->activeLayerId()) {
+        input.reference = hit->reference;
+    }
+    return input;
+}
+
 /// @brief 実寸mmの点で図形作成を進め、文字では1点で入力を要求する。不正点は拒否する。
 /// @param point 用紙中心基準の実寸座標（mm）。
 /// @param constrainLine 直線の終点にShift相当の角度制限を適用するかどうか。
@@ -299,7 +320,7 @@ bool DrawingView::submitDrawingPoint(QPointF point, bool constrainLine)
         return false;
     }
     // result: ツールから返る登録候補・未確定状態・拒否理由。
-    const auto result = m_drawingTool->submit({point, constrainLine, viewportTransform()});
+    const auto result = m_drawingTool->submit(drawingInput(point, constrainLine));
     switch (result.status) {
     case DraftResult::Status::Staged:
         notifyDrawingState();
@@ -624,7 +645,7 @@ void DrawingView::mouseMoveEvent(QMouseEvent *event)
     } else if (m_drawingEnabled && m_document->canCreateShape() && isDrawingTool()) {
         if (m_drawPressed && (event->pos() - m_pressPosition).manhattanLength() >= QApplication::startDragDistance())
             m_dragged = true;
-        m_drawingTool->pointerMoved({point, event->modifiers().testFlag(Qt::ShiftModifier), viewportTransform()});
+        m_drawingTool->pointerMoved(drawingInput(point, event->modifiers().testFlag(Qt::ShiftModifier)));
         m_drawShift = event->modifiers().testFlag(Qt::ShiftModifier);
         viewport()->update();
     }
@@ -772,7 +793,7 @@ void DrawingView::mouseDoubleClickEvent(QMouseEvent *event)
         m_drawPressed = false; m_ignoreDrawingRelease = true;
         if (m_activeTool == DrawingTool::Dimension && m_dimensionChain) {
             // input: 確定を要求するダブルクリックの実寸座標と画面変換。
-            const ToolInput input{mapToScene(event->position().toPoint()), false, viewportTransform()};
+            const ToolInput input = drawingInput(mapToScene(event->position().toPoint()), false);
             // geometry: 測定方向、追加点の妥当性、配置が確定している寸法候補。
             const auto geometry = m_drawingTool->finishDimension(input);
             if (geometry && !m_document->addDimensionChain(*geometry).isNull()) {
@@ -846,6 +867,7 @@ void DrawingView::leaveEvent(QEvent *event)
 {
     emit cursorLeft();
     m_hover.reset();
+    m_dimensionSnap.reset();
     if (m_drawingTool) m_drawingTool->setHover(std::nullopt);
     viewport()->update();
     QGraphicsView::leaveEvent(event);
@@ -923,6 +945,16 @@ void DrawingView::drawForeground(QPainter *painter, const QRectF &)
         const double marker = 3.0 / std::abs(transform().m11());
         // point: 用紙中心基準の実寸座標（mm）。
         for (const QPointF point : points) painter->drawEllipse(point, marker, marker);
+    }
+    if (m_dimensionSnap && m_drawingTool && m_drawingTool->acceptsDimensionSnap()) {
+        // pen: 吸着点の十字を画面上で一定幅に描画するペン。
+        QPen pen(QColor("#1768b3"), 1.5);
+        pen.setCosmetic(true);
+        painter->setPen(pen);
+        // radius: 画面上5pxに相当する実寸半径。
+        const double radius = 5 / std::abs(transform().m11());
+        painter->drawLine(*m_dimensionSnap - QPointF(radius, 0), *m_dimensionSnap + QPointF(radius, 0));
+        painter->drawLine(*m_dimensionSnap - QPointF(0, radius), *m_dimensionSnap + QPointF(0, radius));
     }
     painter->restore();
 }

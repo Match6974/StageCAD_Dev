@@ -6,6 +6,7 @@
 #include "cadobject.h"
 #include "drawingdocument.h"
 #include "dimensiongeometry.h"
+#include "dimensionassociation.h"
 #include <QSignalSpy>
 #include <QTest>
 #include <limits>
@@ -48,6 +49,45 @@ private slots:
         format.showValue = false;
         QVERIFY(formatDimension(2500, format).value.isEmpty());
         QCOMPARE(formatDimension(2500, format).note, QStringLiteral("注記"));
+    }
+
+    /// @brief 連動更新と参照解除が図形の編集と同じ履歴で復元されることを確認する。
+    void dimensionAssociationsFollowMoveAndDelete()
+    {
+        // document: 寸法と参照先を所有する文書。
+        DrawingDocument document;
+        // line: 始点に連動する対象図形。
+        const auto line = document.addShape(QLineF(0, 0, 10, 0));
+        // snap: 8pxを含む画面上の許容範囲で始点を取得する。
+        const auto snap = snapDimensionPoint(document, {-8, 0}, QTransform());
+        QVERIFY(snap);
+        QCOMPARE(snap->positionMm, QPointF());
+        QCOMPARE(snap->reference.shapeId, line);
+        QVERIFY(!snapDimensionPoint(document, {-8.01, 0}, QTransform()));
+
+        // geometry: 始点のみ参照を持つ水平寸法。
+        DimensionGeometry geometry;
+        geometry.points = {{QUuid::createUuid(), {}, snap->reference}, {QUuid::createUuid(), {40, 0}, {}}};
+        geometry.segmentIds = {QUuid::createUuid()};
+        geometry.offsetMm = 10;
+        // id: 変更・削除・復元で使う寸法UUID。
+        const auto id = document.addShape(geometry);
+        QVERIFY(!id.isNull());
+        // read: 常に確定済みの寸法を取得する。
+        const auto read = [&] { return std::get<DimensionGeometry>(document.shape(id)->geometryMm); };
+        QVERIFY(document.translateShapes({line, id}, {5, 0}));
+        QCOMPARE(read().points.front().positionMm, QPointF(5, 0));
+        QCOMPARE(read().points.back().positionMm, QPointF(45, 0));
+        QVERIFY(document.undo());
+        QCOMPARE(document.shape(line)->positionMm, QPointF());
+        QCOMPARE(read().points.front().positionMm, QPointF());
+        QCOMPARE(read().points.back().positionMm, QPointF(40, 0));
+        QVERIFY(document.removeShapes({line}));
+        QVERIFY(!read().points.front().reference);
+        QCOMPARE(read().points.front().positionMm, QPointF());
+        QVERIFY(document.undo());
+        QVERIFY(read().points.front().reference);
+        QCOMPARE(read().points.front().reference->shapeId, line);
     }
 
     /// @brief 派生図形の複製が識別子・形状を維持し、元の配置から独立することを検証する。

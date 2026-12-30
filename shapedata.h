@@ -69,6 +69,7 @@ struct ShapeData {
     bool polygonClosed = true;
     // layerId: 所属レイヤーのUUID。文書が所属の存在を検証し、単体形状の検証では扱わない。
     QUuid layerId;
+    QList<QUuid> polygonVertexIds; // 多角形の永続する頂点IDを頂点列と同じ順に保持する。
     /// @brief 四角形の左下周りの回転変換を返す。配置移動量は含めない。
     QTransform rectangleTransform() const;
     /// @brief 指定基準点を実寸座標で返す。四角形は回転後、多角形は外接矩形、文字は選択済みのAlignment Pointを使う。

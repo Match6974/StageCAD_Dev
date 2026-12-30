@@ -7,6 +7,7 @@
 #include "cadobject.h"
 #include "drawingsettings.h"
 #include "textobject.h"
+#include "dimensionassociation.h"
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QHash>
@@ -29,7 +30,7 @@ bool samePoint(QPointF a,QPointF b) { return a.x() == b.x() && a.y() == b.y(); }
 bool sameShape(const ShapeData &a,const ShapeData &b)
 {
     if (a.id != b.id || a.layerId != b.layerId || a.kind() != b.kind() || a.rectangleAngleDeg != b.rectangleAngleDeg
-        || (a.kind() == ShapeKind::Polygon && a.polygonClosed != b.polygonClosed)) return false;
+        || (a.kind() == ShapeKind::Polygon && (a.polygonClosed != b.polygonClosed || a.polygonVertexIds != b.polygonVertexIds))) return false;
     if (const auto *line = std::get_if<QLineF>(&a.geometryMm)) {
         // other: 配置を加えて端点比較する第2の線分。
         const auto &other = std::get<QLineF>(b.geometryMm);
@@ -455,6 +456,39 @@ bool DrawingDocument::commit(std::vector<ShapeChange> changes, const QString &te
     if (changes.empty()) {
         return true;
     }
+    // changed: この操作に含まれる図形の最終候補をUUIDで参照する。
+    QHash<QUuid, std::size_t> changed;
+    for (std::size_t index = 0; index < changes.size(); ++index) {
+        const auto &change = changes[index]; // 操作対象の前後状態。
+        changed.insert(change.before ? change.before->id() : change.after->id(), index);
+    }
+    // id: 描画順の既存図形。寸法への関連更新を同じ操作にまとめる。
+    for (const QUuid &id : m_drawOrder) {
+        const auto *original = findObject(id); // 現在の確定状態。
+        if (original->kind() != ShapeKind::Dimension) continue;
+        const auto index = changed.constFind(id); // 直接編集もされる場合の候補位置。
+        const auto *target = index == changed.cend() ? original : changes[*index].after.get();
+        if (!target) continue;
+        auto data = target->snapshot(); // 独立した連動更新候補。
+        auto &dimension = std::get<DimensionGeometry>(data.geometryMm); // 候補内の共有点列。
+        bool updated = false; // 追従または連動解除が生じたか。
+        for (auto &point : dimension.points) {
+            if (!point.reference) continue;
+            const auto linked = changed.constFind(point.reference->shapeId); // 参照先の操作後の状態。
+            if (linked == changed.cend()) continue;
+            const auto &source = changes[*linked].after; // 削除なら空。
+            const auto position = source && source->layerId() == data.layerId
+                ? resolveDimensionReference(source->snapshot(), *point.reference) : std::nullopt;
+            if (position) point.positionMm = *position - data.positionMm;
+            else point.reference.reset();
+            updated = true;
+        }
+        if (!updated) continue;
+        updateDimensionExtensionSigns(dimension);
+        if (!validShape(data)) return false;
+        if (index == changed.cend()) changes.push_back({original->clone(), makeCadObject(data)});
+        else changes[*index].after = makeCadObject(data);
+    }
     // command: 履歴へ所有権を移す差分コマンド。
     auto command = std::make_unique<DocumentEditCommand>(this, std::move(changes), text);
     // guard: push時のredoと各通知を含めて再入を拒否する。
@@ -499,6 +533,9 @@ QUuid DrawingDocument::addShape(ShapeGeometry geometryMm)
     if (m_mutating || !canCreateShape()) return {};
     // data: 検証・追加・表示同期に使う図形データ。
     ShapeData data{QUuid::createUuid(), std::move(geometryMm), {}}; data.layerId = m_activeLayerId;
+    if (const auto *polygon = std::get_if<QPolygonF>(&data.geometryMm)) {
+        for (qsizetype index = 0; index < polygon->size(); ++index) data.polygonVertexIds.append(QUuid::createUuid());
+    }
     if (auto *dimension = std::get_if<DimensionGeometry>(&data.geometryMm)) {
         // points: 新規寸法で区間の退化や逆行を検証する点列。
         std::vector<QPointF> points;
@@ -586,7 +623,25 @@ bool DrawingDocument::prepareTranslation(const QList<QUuid> &ids, QPointF delta,
         }
         // candidate: 確定図形を変更せずに移動を検証する独立複製。
         auto candidate = object->clone();
-        candidate->translate(delta);
+        if (candidate->kind() == ShapeKind::Dimension) {
+            auto data = candidate->snapshot(); // 寸法固有の配置候補。
+            auto &dimension = std::get<DimensionGeometry>(data.geometryMm);
+            const bool linked = std::any_of(dimension.points.begin(), dimension.points.end(),
+                [](const auto &point) { return point.reference.has_value(); });
+            if (!linked) {
+                candidate->translate(delta);
+            } else {
+                const bool related = std::any_of(dimension.points.begin(), dimension.points.end(),
+                    [&ids](const auto &point) { return point.reference && ids.contains(point.reference->shapeId); });
+                if (related) {
+                    for (auto &point : dimension.points) if (!point.reference) point.positionMm += delta;
+                } else {
+                    dimension.offsetMm += dimension.axis == DimensionAxis::Horizontal ? delta.y() : delta.x();
+                }
+                updateDimensionExtensionSigns(dimension);
+                candidate = makeCadObject(data);
+            }
+        } else candidate->translate(delta);
         if (!candidate->isValid(owner->scaleDenominator)) {
             return false;
         }
@@ -687,7 +742,13 @@ bool DrawingDocument::setCircleRadius(const QUuid &id, double radiusMm)
 bool DrawingDocument::updateShape(const ShapeData &candidate)
 {
     // next: 通知コールバックから独立させた更新候補。
-    const ShapeData next = candidate;
+    ShapeData next = candidate;
+    if (const auto *polygon = std::get_if<QPolygonF>(&next.geometryMm);
+        polygon && polygon->size() != next.polygonVertexIds.size()) {
+        // 頂点の対応を明示しない差し替えは、別頂点への誤連動を防ぐため新しいIDを付ける。
+        next.polygonVertexIds.clear();
+        for (qsizetype index = 0; index < polygon->size(); ++index) next.polygonVertexIds.append(QUuid::createUuid());
+    }
     // original: 同じ図形種類とUUIDを確認する変更前の値。
     const auto original = shape(next.id);
     if (m_mutating || !original || !canEditShape(next.id) || next.layerId != original->layerId || original->kind() != next.kind() || !validShape(next) || !layer(next.layerId)) return false;

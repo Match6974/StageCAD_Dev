@@ -117,7 +117,14 @@ DimensionLabel formatDimension(double distanceMm, const DimensionFormat &format)
     return {value, format.note};
 }
 
-/// @copydoc operator==
+/// @copydoc operator==(const DimensionReference &, const DimensionReference &)
+bool operator==(const DimensionReference &first, const DimensionReference &second)
+{
+    return first.shapeId == second.shapeId && first.kind == second.kind && first.role == second.role
+        && first.firstVertex == second.firstVertex && first.lastVertex == second.lastVertex;
+}
+
+/// @copydoc operator==(const DimensionGeometry &, const DimensionGeometry &)
 bool operator==(const DimensionGeometry &first, const DimensionGeometry &second)
 {
     if (first.axis != second.axis || first.offsetMm != second.offsetMm
@@ -128,7 +135,7 @@ bool operator==(const DimensionGeometry &first, const DimensionGeometry &second)
         const auto &a = first.points[index];
         const auto &b = second.points[index];
         if (a.id != b.id || a.positionMm.x() != b.positionMm.x()
-            || a.positionMm.y() != b.positionMm.y() || a.extensionSign != b.extensionSign) return false;
+            || a.positionMm.y() != b.positionMm.y() || !(a.reference == b.reference) || a.extensionSign != b.extensionSign) return false;
     }
     // a/b: 比較する二つの表示設定。
     const auto &a = first.format;

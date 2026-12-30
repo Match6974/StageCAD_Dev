@@ -12,6 +12,8 @@ qt_standard_project_setup()
 
 # 文書・選択モデルのテストでも共用する図形モデル。
 set(STAGECAD_GEOMETRY_SOURCES
+    dimensionassociation.h
+    dimensionassociation.cpp
     dimensiongeometry.h
     dimensiongeometry.cpp
     dimensionobject.h

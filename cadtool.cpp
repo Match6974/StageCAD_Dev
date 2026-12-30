@@ -148,6 +148,7 @@ private:
     struct State
     {
         QPolygonF points; // 現在までに入力した実寸測定点。
+        std::vector<std::optional<DimensionReference>> references; // 頂点と同じ順の連動参照。
         std::optional<DimensionAxis> axis; // 配置確定後の方向。
         double placementMm = 0; // 配置確定後の絶対位置（実寸mm）。
     };
@@ -160,12 +161,13 @@ private:
                 return {DraftResult::Status::InvalidPoint, {}};
             }
             appendPoint(input.pointMm);
+            m_references.push_back(input.reference);
             m_axis.reset();
             record();
             return {DraftResult::Status::Staged, {}};
         }
         if (m_fixedAxis) {
-            if (!appendSegment(input.pointMm)) return {DraftResult::Status::InvalidPoint, {}};
+            if (!appendSegment(input)) return {DraftResult::Status::InvalidPoint, {}};
             return {DraftResult::Status::Staged, {}};
         }
         pointerMoved(input);
@@ -201,9 +203,13 @@ private:
         m_axis.reset();
         m_fixedAxis.reset();
         m_placementMm = 0;
+        m_references.clear();
         m_history.assign(1, State{});
         m_index = 0;
     }
+
+    /// @copydoc CadTool::acceptsDimensionSnap
+    bool acceptsDimensionSnap() const override { return points().size() < 2 || m_fixedAxis.has_value(); }
 
     /// @copydoc CadTool::hasDraftHistory
     bool hasDraftHistory() const override { return m_history.size() > 1; }
@@ -223,6 +229,7 @@ private:
         // state: 復元する入力操作後の点列と配置。
         const auto &state = m_history[m_index];
         restorePoints(state.points);
+        m_references = state.references;
         m_axis = state.axis;
         m_fixedAxis = state.axis;
         m_placementMm = state.placementMm;
@@ -234,7 +241,7 @@ private:
     {
         if (!m_fixedAxis) return std::nullopt;
         // 最終クリックが既に登録された点を指す場合は再登録しない。
-        if (finalPoint && finalPoint->pointMm != points().last() && !appendSegment(finalPoint->pointMm)) {
+        if (finalPoint && finalPoint->pointMm != points().last() && !appendSegment(*finalPoint)) {
             return std::nullopt;
         }
         return geometry(*m_fixedAxis, m_placementMm, true);
@@ -250,15 +257,17 @@ private:
     }
 
     /// @brief 逆行・ゼロ投影を検証し、最後に測定点を追加する。
-    /// @param pointMm 追加する測定点（実寸mm）。
-    bool appendSegment(QPointF pointMm)
+    /// @param input 追加する実寸測定点と連動候補。
+    bool appendSegment(ToolInput input)
     {
+        const QPointF pointMm = input.pointMm; // 追加する点の実寸座標。
         if (!ShapeData::validPoint(pointMm)) return false;
         // candidate: 現行の測定順序を保つ仮の点列。
         std::vector<QPointF> candidate(points().begin(), points().end());
         candidate.push_back(pointMm);
         if (!canCreateDimension(*m_fixedAxis, candidate)) return false;
         appendPoint(pointMm);
+        m_references.push_back(input.reference);
         record();
         return true;
     }
@@ -267,7 +276,7 @@ private:
     void record()
     {
         m_history.resize(m_index + 1);
-        m_history.push_back({points(), m_fixedAxis, m_placementMm});
+        m_history.push_back({points(), m_references, m_fixedAxis, m_placementMm});
         ++m_index;
     }
 
@@ -283,7 +292,8 @@ private:
         // point: 入力順を維持する測定点（実寸mm）。
         for (const QPointF point : points()) {
             if (allocateIds && !result.points.empty()) result.segmentIds.push_back(QUuid::createUuid());
-            result.points.push_back({allocateIds ? QUuid::createUuid() : QUuid{}, point});
+            result.points.push_back({allocateIds ? QUuid::createUuid() : QUuid{}, point,
+                                     m_references[result.points.size()]});
         }
         result.offsetMm = placement - dimensionLinePosition(axis, points().first(), points().last(), 0);
         return result;
@@ -293,6 +303,7 @@ private:
     std::optional<DimensionAxis> m_axis; // 配置プレビューで最後に選んだ方向。
     std::optional<DimensionAxis> m_fixedAxis; // 三点確定後に維持する直列の方向。
     double m_placementMm = 0; // 直列を作成中の絶対配置（実寸mm）。
+    std::vector<std::optional<DimensionReference>> m_references; // 現在の点列の連動候補。
     std::vector<State> m_history; // 通常の文書履歴から独立した未確定入力履歴。
     std::size_t m_index = 0; // 現在の一時履歴位置。
 };

@@ -192,16 +192,19 @@ PropertyEditResult PropertyEditor::editVertex(DrawingDocument &document, ShapeDa
         // midpoint: 挿入する辺の中点（ローカル実寸mm）。
         const QPointF midpoint = (points[insert - 1] + points[insert % points.size()]) / 2;
         points.insert(insert, midpoint);
+        shape.polygonVertexIds.insert(insert, QUuid::createUuid());
         nextIndex = insert;
         break;
     }
     case VertexEdit::Remove:
         if (points.size() <= (shape.polygonClosed ? 3 : 2)) return PropertyEditResult::InvalidDimension;
         points.removeAt(vertexIndex);
+        shape.polygonVertexIds.removeAt(vertexIndex);
         nextIndex = std::min(vertexIndex, points.size() - 1);
         break;
     case VertexEdit::Reverse:
         std::reverse(points.begin(), points.end());
+        std::reverse(shape.polygonVertexIds.begin(), shape.polygonVertexIds.end());
         nextIndex = points.size() - 1 - vertexIndex;
         break;
     }

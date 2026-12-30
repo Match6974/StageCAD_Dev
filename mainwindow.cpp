@@ -4,6 +4,7 @@
  */
 
 #include "mainwindow.h"
+#include <QCheckBox>
 #include "ui_mainwindow.h"
 #include "drawingsettings.h"
 #include "drawingview.h"
@@ -224,6 +225,17 @@ MainWindow::MainWindow(QWidget *parent)
     connect(dimensionMode, &QComboBox::currentIndexChanged, this, [this](int index) {
         m_drawingView->setDimensionChain(index == 1);
     });
+    // dimensionLink: 新規寸法の参照作成を切り替える。スナップは常に利用できる。
+    auto *dimensionLink = new QCheckBox(tr("図形と連動"), m_toolOptionsToolbar);
+    dimensionLink->setChecked(true);
+    dimensionLink->setObjectName("dimensionLinking");
+    // dimensionLinkAction: 寸法の作成設定だけに表示する項目。
+    auto *dimensionLinkAction = m_toolOptionsToolbar->addWidget(dimensionLink);
+    dimensionLinkAction->setVisible(false);
+    connect(m_drawingView, &DrawingView::activeToolChanged, this, [dimensionLinkAction](DrawingTool tool) {
+        dimensionLinkAction->setVisible(tool == DrawingTool::Dimension);
+    });
+    connect(dimensionLink, &QCheckBox::toggled, m_drawingView, &DrawingView::setDimensionLinking);
     m_pointInputPanel = new QWidget(m_toolOptionsToolbar);
     m_pointInputPanel->setObjectName("drawingPointPanel");
     // pointLayout: X/Y入力と点指定ボタンを横に並べるレイアウト。

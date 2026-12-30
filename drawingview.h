@@ -13,6 +13,7 @@
 #include <memory>
 #include <QUuid>
 
+struct ToolInput;
 class CadTool;
 class SceneSynchronizer;
 class DrawingSettings;
@@ -51,6 +52,9 @@ public:
     /// @brief 寸法モードを変更し、進行中の作図を取り消す。
     /// @param chain trueなら直列寸法。
     void setDimensionChain(bool chain);
+    /// @brief 次に作成する寸法の図形連動設定を変更する。
+    /// @param enabled 同一レイヤーの適格点と連動する場合はtrue。
+    void setDimensionLinking(bool enabled) { m_dimensionLinking = enabled; }
     /// @brief 選択中のツールまたは文書の履歴を一段復元する。
     /// @param redo trueならやり直し。
     bool restoreHistory(bool redo);
@@ -220,6 +224,10 @@ private:
     void endShapeMove(bool commit);
     /// @brief 同期済みシーンの表示範囲とカメラを更新する。
     void refreshSceneView();
+    /// @brief 寸法の測定時だけ図形の候補点に吸着した入力を返す。
+    /// @param point カーソル位置（実寸mm）。
+    /// @param constrainLine 直線の角度制限が有効か。
+    ToolInput drawingInput(QPointF point, bool constrainLine);
 
     // m_scaleConnection: 設定が先に破棄されても安全に解除できる、縮尺の双方向同期接続。
     QMetaObject::Connection m_scaleConnection;
@@ -269,6 +277,8 @@ private:
     bool m_ignoreDrawingRelease = false;
     // m_drawShift: 描画プレビューにShift角度制限を適用する状態。
     bool m_drawShift = false;
+    bool m_dimensionLinking = true; // 新規寸法の連動既定値。既存寸法には影響しない。
+    std::optional<QPointF> m_dimensionSnap; // 十字表示の実寸位置。
     bool m_dimensionChain = false; // 縦横寸法ツールの直列モード。
     std::unique_ptr<CadTool> m_drawingTool; // 作図モードの未確定点とプレビューを所有する。
     DrawingDocument *m_document; // アプリの文書を参照する。単独ビューの場合はQObjectの子。

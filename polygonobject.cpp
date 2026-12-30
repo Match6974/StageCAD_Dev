@@ -6,7 +6,7 @@
 
 /// @copydoc PolygonObject::PolygonObject
 PolygonObject::PolygonObject(const ShapeData &data)
-    : CadObject(data), m_geometry(std::get<QPolygonF>(data.geometryMm)), m_closed(data.polygonClosed)
+    : CadObject(data), m_vertexIds(data.polygonVertexIds), m_geometry(std::get<QPolygonF>(data.geometryMm)), m_closed(data.polygonClosed)
 {
 }
 
@@ -54,5 +54,6 @@ ShapeData PolygonObject::snapshot() const
     // data: 固有属性を含む独立した履歴・UI用の値。
     ShapeData data = makeSnapshot(m_geometry);
     data.polygonClosed = m_closed;
+    data.polygonVertexIds = m_vertexIds;
     return data;
 }
