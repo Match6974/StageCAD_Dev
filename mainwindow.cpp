@@ -253,7 +253,8 @@ MainWindow::MainWindow(QWidget *parent)
     auto *setupAction = m_toolOptionsToolbar->addWidget(setup);
     auto *dimensionDocument = m_drawingView->document();
     auto *dimensionSelection = m_drawingView->selectionModel();
-    const auto refreshDimensionOptions = [=, this] {
+    const auto refreshDimensionOptions = [this, dimensionSelection, unitAction, presetAction, setupAction,
+                                          dimensionDocument, unit, presetChoice] {
         const auto ids = dimensionSelection->selectedIds();
         const bool creating = m_drawingView->activeTool() == DrawingTool::Dimension;
         unitAction->setVisible(creating || !ids.isEmpty());
@@ -303,7 +304,8 @@ MainWindow::MainWindow(QWidget *parent)
         }
         refreshDimensionOptions();
     });
-    connect(presetChoice, &QComboBox::activated, this, [=, this](int index) {
+    connect(presetChoice, &QComboBox::activated, this, [this, dimensionSelection, dimensionDocument,
+                                                       refreshDimensionOptions](int index) {
         if (index > 0) {
             const auto selected = DimensionPreset(index - 1);
             const auto ids = dimensionSelection->selectedIds();
@@ -313,7 +315,8 @@ MainWindow::MainWindow(QWidget *parent)
         refreshDimensionOptions();
         m_drawingView->viewport()->update();
     });
-    connect(setup, &QPushButton::clicked, this, [=, this] {
+    connect(setup, &QPushButton::clicked, this, [this, dimensionDocument, dimensionMode, dimensionLink,
+                                                refreshDimensionOptions] {
         QDialog dialog(this);
         dialog.setWindowTitle(tr("新規寸法の設定"));
         auto *form = new QFormLayout(&dialog);
