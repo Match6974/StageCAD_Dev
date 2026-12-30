@@ -25,17 +25,20 @@ bool validTextAlignment(TextHorizontalAlignment horizontal,TextVerticalAlignment
 namespace {
 
 /// @brief 値の形状種別に応じた派生型で処理を呼び出す。互換経路の幾何計算ではヒープを使わない。
-/// @param kind 変換元の形状種別。
+/// @param data 変換元の形状データ。
 /// @param operation 派生型を型引数として呼び出す処理。
 template<class Operation>
-auto dispatchObject(ShapeKind kind, Operation operation)
+auto dispatchObject(const ShapeData &data, Operation operation)
 {
-    switch (kind) {
+    switch (data.kind()) {
     case ShapeKind::Line: return operation(static_cast<LineObject *>(nullptr));
     case ShapeKind::Rectangle: return operation(static_cast<RectangleObject *>(nullptr));
     case ShapeKind::Circle: return operation(static_cast<CircleObject *>(nullptr));
     case ShapeKind::Polygon: return operation(static_cast<PolygonObject *>(nullptr));
-    case ShapeKind::Dimension: return operation(static_cast<DimensionObject *>(nullptr));
+    case ShapeKind::Dimension:
+        if (std::get<DimensionGeometry>(data.geometryMm).chain)
+            return operation(static_cast<ChainDimensionObject *>(nullptr));
+        return operation(static_cast<LinearDimensionObject *>(nullptr));
     case ShapeKind::Text: return operation(static_cast<TextObject *>(nullptr));
     }
     Q_UNREACHABLE();
@@ -46,7 +49,7 @@ auto dispatchObject(ShapeKind kind, Operation operation)
 /// @copydoc makeCadObject
 std::unique_ptr<CadObject> makeCadObject(const ShapeData &data)
 {
-    return dispatchObject(data.kind(), [&data](auto *type) -> std::unique_ptr<CadObject> {
+    return dispatchObject(data, [&data](auto *type) -> std::unique_ptr<CadObject> {
         // ObjectType: 値の種類に対応する所有図形の型。
         using ObjectType = std::remove_pointer_t<decltype(type)>;
         return std::make_unique<ObjectType>(data);
@@ -94,7 +97,7 @@ bool ShapeData::isFilled() const
 /// @brief 配置移動量を加える前の形状を、描画・選択判定用のパスへ変換する。
 QPainterPath ShapeData::localPath(double textModelScale) const
 {
-    return dispatchObject(kind(), [this, textModelScale](auto *type) {
+    return dispatchObject(*this, [this, textModelScale](auto *type) {
         // ObjectType: この値の幾何計算を担当する派生型。
         using ObjectType = std::remove_pointer_t<decltype(type)>;
         return ObjectType(*this).localPath(textModelScale);
@@ -149,7 +152,7 @@ bool ShapeData::isValid(double textModelScale) const
     if (kind() != ShapeKind::Rectangle && rectangleAngleDeg != 0) {
         return false;
     }
-    return dispatchObject(kind(), [this, textModelScale](auto *type) {
+    return dispatchObject(*this, [this, textModelScale](auto *type) {
         // ObjectType: この値を検証する派生型。
         using ObjectType = std::remove_pointer_t<decltype(type)>;
         return ObjectType(*this).isValid(textModelScale);

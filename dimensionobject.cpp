@@ -22,10 +22,22 @@ QPainterPath DimensionObject::localPath(double scale) const
     return dimensionPath(m_geometry, scale);
 }
 
+/// @copydoc LinearDimensionObject::LinearDimensionObject
+LinearDimensionObject::LinearDimensionObject(const ShapeData &data) : DimensionObject(data) {}
+
 /// @copydoc CadObject::clone
-std::unique_ptr<CadObject> DimensionObject::clone() const
+std::unique_ptr<CadObject> LinearDimensionObject::clone() const
 {
-    return std::make_unique<DimensionObject>(*this);
+    return std::make_unique<LinearDimensionObject>(*this);
+}
+
+/// @copydoc ChainDimensionObject::ChainDimensionObject
+ChainDimensionObject::ChainDimensionObject(const ShapeData &data) : DimensionObject(data) {}
+
+/// @copydoc CadObject::clone
+std::unique_ptr<CadObject> ChainDimensionObject::clone() const
+{
+    return std::make_unique<ChainDimensionObject>(*this);
 }
 
 /// @copydoc CadObject::snapshot
@@ -38,7 +50,8 @@ ShapeData DimensionObject::snapshot() const
 bool DimensionObject::hasValidGeometry(double scale) const
 {
     if (!std::isfinite(scale) || scale <= 0 || !std::isfinite(m_geometry.offsetMm)
-        || m_geometry.points.size() < 2 || m_geometry.segmentIds.size() != m_geometry.points.size() - 1
+        || m_geometry.points.size() < 2 || (!m_geometry.chain && m_geometry.points.size() != 2)
+        || m_geometry.segmentIds.size() != m_geometry.points.size() - 1
         || m_geometry.format.decimals < 0 || m_geometry.format.decimals > 6
         || !std::isfinite(m_geometry.markerSizeMm.value_or(0)) || m_geometry.markerSizeMm.value_or(0) < 0) return false;
     // validExtension: 用紙上の補助線間隔と突出量は有限の非負値に限る。

@@ -6,6 +6,7 @@
 #include "cadobject.h"
 #include "drawingdocument.h"
 #include "dimensiongeometry.h"
+#include "dimensionobject.h"
 #include "dimensionassociation.h"
 #include <QSignalSpy>
 #include <QTest>
@@ -105,6 +106,10 @@ private slots:
         // id: 変更・削除・復元で使う寸法UUID。
         const auto id = document.addShape(geometry);
         QVERIFY(!id.isNull());
+        QVERIFY(dynamic_cast<const LinearDimensionObject *>(document.findObject(id)));
+        const auto chain = document.addDimensionChain(geometry);
+        QVERIFY(dynamic_cast<const ChainDimensionObject *>(document.findObject(chain)));
+        QVERIFY(document.undo());
         // read: 常に確定済みの寸法を取得する。
         const auto read = [&] { return std::get<DimensionGeometry>(document.shape(id)->geometryMm); };
         QVERIFY(document.translateShapes({line, id}, {5, 0}));
